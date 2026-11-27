@@ -248,6 +248,11 @@ for(var i=0;i<META.length;i++){ var c0=META[i].code; FULL[c0]=fullOf(c0); }
 
 /* ================= 状态 ================= */
 var picked={};
+var PKEY='etfpanel_picked_v1';
+function loadPicked(){
+  try{ var s=localStorage.getItem(PKEY); if(s){ var o=JSON.parse(s); if(o&&typeof o==='object'){ for(var k in o){ if(o[k]) picked[k]=true; } } } }catch(e){}
+}
+function savePicked(){ try{ localStorage.setItem(PKEY, JSON.stringify(picked)); }catch(e){} }
 var modes={};
 for(var i=0;i<META.length;i++){ modes[META[i].code]='s'; }
 var curYear='all';        /* 曲线起点：只影响图 */
@@ -264,6 +269,7 @@ function setAllMode(m){
   syncModeBtns();
   renderMini(); renderLegend(lastDrawn||[]);
   cloudTouch();
+  savePicked();
 }
 function syncModeBtns(){
   var ids=['s','h','b'];
@@ -305,6 +311,7 @@ function clickRow(code,ev){
   if(picked[code]) modes[code]=globalMode;
   renderCards(); renderMini(); renderLegend(lastDrawn||[]);
   cloudTouch();
+  savePicked();
 }
 /* 兼容旧名 */
 function dblRow(code,ev){ toggleFav(code); }
@@ -1207,6 +1214,7 @@ function setOneMode(code,m){
   if(m!=='off') picked[code]=true;
   renderCards(); renderMini();
   cloudTouch();
+  savePicked();
 }
 function toggle(code,on){
   picked[code]=on;
@@ -1214,11 +1222,13 @@ function toggle(code,on){
   if(tr){ tr.className=on?'sel':''; }
   renderMini(); updatePickTxt();
   cloudTouch();
+  savePicked();
 }
 function allOff(){
   picked={};
   renderCards(); renderMini();
   cloudTouch();
+  savePicked();
 }
 /* ================= URL 快照分享 ================= */
 function shareState(){
@@ -1341,6 +1351,7 @@ function toggleAllVisible(on){
   }
   renderCards(); renderMini(); renderLegend(lastDrawn||[]);
   cloudTouch();
+  savePicked();
 }
 function syncCkAll(){
   var el=document.getElementById('ckall');
@@ -1362,6 +1373,7 @@ function topN(n){
     modes[c]=globalMode;
   }
   renderCards(); renderMini();
+  savePicked();
 }
 function selFamCur(){
   /* 只勾选当前数据区间内有数据的（cardRows 已过滤），避免勾到空标的 */
@@ -1374,6 +1386,7 @@ function selFamCur(){
     }
   }
   renderCards(); renderMini();
+  savePicked();
 }
 /* 删除顺序栈：后进先出，「撤销上一次删除」取栈顶 */
 var delStack=[];
@@ -1387,6 +1400,7 @@ function removeEtf(code){
   saveRemoved();
   renderFams(); renderCards(); renderMini();
   cloudTouch();
+  savePicked();
 }
 function restoreAll(){
   removed={};
@@ -1414,10 +1428,12 @@ function doRestoreLast(){
   saveRemoved();
   renderFams(); renderCards(); renderMini();
   cloudTouch();
+  savePicked();
 }
 function doRestoreAll(){
   restoreAll();
   cloudTouch();
+  savePicked();
 }
 
 /* ===== 二次确认弹窗 ===== */
@@ -1538,6 +1554,7 @@ function restoreSelected(){
   renderFams(); renderCards(); renderMini();
   closeRemoved();
   cloudTouch();
+  savePicked();
 }
 
 
@@ -1739,6 +1756,7 @@ renderFams();
 renderDataBtns();
 renderSortBtns();
 renderYears();
+loadPicked();
 renderCards();
 renderMini();
 bootFromHash();
