@@ -140,6 +140,16 @@ svg .yh:active{fill:rgba(232,179,57,.20)}
 .mbtn:hover{background:#232d38;border-color:#3d4a5a;color:#d7dee8}
 .mbtn:active{background:#2a2110;border-color:#5c4a16;color:#e8b339}
 #miniwrap.full .mbtn{font-size:12px;padding:3px 13px}
+.mbtn.on{background:#1c2e1c;border-color:#3d5c3d;color:#7fd07f}
+.mbtn.on:hover{background:#243a24;border-color:#4e734e;color:#a0e0a0}
+#cloudtip{position:fixed;right:16px;bottom:14px;z-index:9500;font-size:11.5px;
+  padding:5px 11px;border-radius:6px;background:#151a22;border:1px solid #2b3644;
+  color:#8b96a3;display:none;max-width:340px;line-height:1.5;
+  box-shadow:0 4px 16px rgba(0,0,0,.45)}
+#cloudtip.show{display:block}
+#cloudtip.ok{border-color:#3d5c3d;color:#8fd08f}
+#cloudtip.err{border-color:#5c2a2a;color:#e08f8f}
+#cloudtip.warn{border-color:#5c4a16;color:#e8b339}
 /* 双行数值：上行=当前数据区间，下行=成立以来全期（灰） */
 .nv2{display:block;line-height:1.28}
 .nv2 .main{display:block}
@@ -183,10 +193,11 @@ svg .yh:active{fill:rgba(232,179,57,.20)}
 .rmann{text-align:right;font-family:ui-monospace,monospace;font-size:11px;color:var(--red)}
 </style></head><body>
 <div id="miniwrap">
-<div class="mtop"><span class="mtitle">日内空仓</span><span class="msub">· 累计收益率</span><span class="gm" id="gmbar" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><button class="fbtn on" id="gm_s" onclick="setAllMode('s')" title="所有线都画策略">策略</button><button class="fbtn" id="gm_h" onclick="setAllMode('h')" title="所有线都画持有">持有</button><button class="fbtn" id="gm_b" onclick="setAllMode('b')" title="策略+持有都画">两条</button></span><span class="mbtns" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><button class="mbtn" id="btfull" onclick="onBtnFull(event)" title="全屏 / 退出全屏">全屏</button><button class="mbtn" id="btreset" onclick="onBtnReset(event)" title="曲线区间还原为成立以来">还原</button><button class="mbtn" id="btshare" onclick="onBtnShare(event)" title="生成链接：别人打开看到跟你一样的勾选">分享</button></span></div>
+<div class="mtop"><span class="mtitle">日内空仓</span><span class="msub">· 累计收益率</span><span class="gm" id="gmbar" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><button class="fbtn on" id="gm_s" onclick="setAllMode('s')" title="所有线都画策略">策略</button><button class="fbtn" id="gm_h" onclick="setAllMode('h')" title="所有线都画持有">持有</button><button class="fbtn" id="gm_b" onclick="setAllMode('b')" title="策略+持有都画">两条</button></span><span class="mbtns" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><button class="mbtn" id="btfull" onclick="onBtnFull(event)" title="全屏 / 退出全屏">全屏</button><button class="mbtn" id="btreset" onclick="onBtnReset(event)" title="曲线区间还原为成立以来">还原</button><button class="mbtn" id="btshare" onclick="onBtnShare(event)" title="生成链接：别人打开看到跟你一样的勾选">分享</button><button class="mbtn" id="btncloud" onclick="onBtnCloud(event)" title="多人共享同一份勾选/收藏（云端同步）">共享</button></span></div>
 <div class="mbody">
 <svg id="minisvg" preserveAspectRatio="none"></svg>
 <div class="tip" id="tip"></div>
+<div id="cloudtip"></div>
 </div>
 <div id="mlegend"></div>
 <div id="yearbar"></div>
@@ -252,6 +263,7 @@ function setAllMode(m){
   for(var i=0;i<META.length;i++){ modes[META[i].code]=m; }
   syncModeBtns();
   renderMini(); renderLegend(lastDrawn||[]);
+  cloudTouch();
 }
 function syncModeBtns(){
   var ids=['s','h','b'];
@@ -270,6 +282,7 @@ function setPickFilter(v){
     if(b) b.className='fbtn'+(ids[i]===v?' on':'');
   }
   renderCards();
+  cloudTouch();
 }
 /* ===== 行点击：单击=勾选/取消，双击=收藏/取消收藏 =====
    click1 立即切换勾选；若 380ms 内同一行又来 click2，判定为双击：
@@ -291,6 +304,7 @@ function clickRow(code,ev){
   picked[code]=!picked[code];
   if(picked[code]) modes[code]=globalMode;
   renderCards(); renderMini(); renderLegend(lastDrawn||[]);
+  cloudTouch();
 }
 /* 兼容旧名 */
 function dblRow(code,ev){ toggleFav(code); }
@@ -320,6 +334,7 @@ function toggleFav(code){
   if(fav[code]) delete fav[code]; else fav[code]=true;
   saveFav();
   renderCards(); renderMini(); renderLegend(lastDrawn||[]);
+  cloudTouch();
 }
 
 /* ================= 索引工具 ================= */
@@ -1191,16 +1206,19 @@ function setOneMode(code,m){
   modes[code]=m;
   if(m!=='off') picked[code]=true;
   renderCards(); renderMini();
+  cloudTouch();
 }
 function toggle(code,on){
   picked[code]=on;
   var tr=document.getElementById('tr_'+code);
   if(tr){ tr.className=on?'sel':''; }
   renderMini(); updatePickTxt();
+  cloudTouch();
 }
 function allOff(){
   picked={};
   renderCards(); renderMini();
+  cloudTouch();
 }
 /* ================= URL 快照分享 ================= */
 function shareState(){
@@ -1322,6 +1340,7 @@ function toggleAllVisible(on){
     else { delete picked[c]; }
   }
   renderCards(); renderMini(); renderLegend(lastDrawn||[]);
+  cloudTouch();
 }
 function syncCkAll(){
   var el=document.getElementById('ckall');
@@ -1367,6 +1386,7 @@ function removeEtf(code){
   modes[code]='off';
   saveRemoved();
   renderFams(); renderCards(); renderMini();
+  cloudTouch();
 }
 function restoreAll(){
   removed={};
@@ -1393,9 +1413,11 @@ function doRestoreLast(){
   delete removed[c];
   saveRemoved();
   renderFams(); renderCards(); renderMini();
+  cloudTouch();
 }
 function doRestoreAll(){
   restoreAll();
+  cloudTouch();
 }
 
 /* ===== 二次确认弹窗 ===== */
@@ -1515,6 +1537,201 @@ function restoreSelected(){
   saveRemoved();
   renderFams(); renderCards(); renderMini();
   closeRemoved();
+  cloudTouch();
+}
+
+
+/* ================= 云端共享（Cloudflare Workers + KV） ================= */
+var WORKER_URL = 'https://etf-panel-bc2.pages.dev/api';
+var CKEY = 'etfpanel_cloud_v1';
+var cloudOn = false, cloudBusy = false, cloudTimer = null, cloudLastTs = 0;
+var _ctTimer = null;
+
+function cloudTip(msg, kind){
+  var el = document.getElementById('cloudtip');
+  if(!el) return;
+  if(!msg){ el.className=''; el.textContent=''; return; }
+  el.textContent = msg;
+  el.className = 'show' + (kind ? ' ' + kind : '');
+  if(kind !== 'err'){
+    if(el._t) clearTimeout(el._t);
+    el._t = setTimeout(function(){ el.className=''; }, 3200);
+  }
+}
+
+function cloudState(){
+  var pk = {}, fv = {}, rm = {};
+  for(var k in picked){ if(picked[k]) pk[k] = true; }
+  for(var k2 in fav){ if(fav[k2]) fv[k2] = true; }
+  for(var k3 in removed){ if(removed[k3]) rm[k3] = true; }
+  return {picked:pk, fav:fv, removed:rm};
+}
+
+function cloudApplyLocal(st){
+  picked = {}; fav = {}; removed = {}; delStack = [];
+  if(st && st.picked){ for(var a in st.picked){ if(st.picked[a]) picked[a]=true; } }
+  if(st && st.fav)   { for(var b in st.fav)   { if(st.fav[b])    fav[b]=true;    } }
+  if(st && st.removed){ for(var c in st.removed){ if(st.removed[c]) removed[c]=true; } }
+  try{ localStorage.setItem('etfpanel_picked_v1', JSON.stringify(picked)); }catch(e){}
+  saveFav(); saveRemoved();
+  renderFams(); renderCards(); renderMini(); renderLegend(lastDrawn||[]); syncCkAll();
+}
+
+/* 合并：云端为底，patch 里 true 则加、false 则删 */
+function cloudMerge(base, patch){
+  var out = {};
+  if(base) for(var k in base){ out[k] = base[k]; }
+  if(patch) for(var k2 in patch){
+    if(patch[k2]) out[k2] = true; else delete out[k2];
+  }
+  return out;
+}
+
+function cloudFetch(method, path, body, retries){
+  var tries = (retries === undefined) ? 1 : retries;
+  var opt = {method:method, headers:{'Content-Type':'application/json'}, cache:'no-store'};
+  if(body) opt.body = JSON.stringify(body);
+  return fetch(WORKER_URL + path, opt).then(function(r){
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).catch(function(e){
+    if(tries <= 0) throw e;
+    return new Promise(function(res){ setTimeout(res, 700); })
+      .then(function(){ return cloudFetch(method, path, body, tries - 1); });
+  });
+}
+
+function cloudSync(kind){
+  if(!cloudOn || cloudBusy) return;
+  cloudBusy = true;
+  var st = cloudState();
+  var req = (kind === 'pull')
+    ? cloudFetch('GET', '/state')
+    : cloudFetch('POST', '/state/merge', st, 2);
+  req.then(function(res){
+    cloudBusy = false;
+    if(kind === 'push'){
+      cloudLastTs = res.ts || cloudLastTs;
+      return;
+    }
+    /* pull 成功 → 把云端与本地并集，再推回云端 */
+    var merged = {
+      picked:  cloudMerge(res.picked,  st.picked),
+      fav:     cloudMerge(res.fav,     st.fav),
+      removed: cloudMerge(res.removed, st.removed)
+    };
+    cloudApplyLocal(merged);
+    cloudLastTs = res.ts || 0;
+    var changed = (JSON.stringify(merged.picked) !== JSON.stringify(res.picked || {}))
+               || (JSON.stringify(merged.fav) !== JSON.stringify(res.fav || {}))
+               || (JSON.stringify(merged.removed) !== JSON.stringify(res.removed || {}));
+    if(changed) cloudSync('push');
+  }).catch(function(e){
+    cloudBusy = false;
+    cloudTip('云端同步失败：' + e.message, 'err');
+    cloudStop(true);
+  });
+}
+
+/* 本地改动 → 防抖 800ms 推一次 */
+function cloudTouch(){
+  if(!cloudOn) return;
+  if(_ctTimer) clearTimeout(_ctTimer);
+  _ctTimer = setTimeout(function(){ _ctTimer = null; cloudSync('push'); }, 800);
+}
+
+function cloudStart(mode){
+  cloudTip('正在连接云端…');
+  cloudFetch('GET', '/state').then(function(res){
+    if(mode === 'pull'){
+      cloudApplyLocal({picked:res.picked, fav:res.fav, removed:res.removed});
+      cloudLastTs = res.ts || 0;
+      cloudTip('已用云端状态覆盖本地', 'ok');
+    } else {
+      var st = cloudState();
+      return cloudFetch('POST', '/state/merge', st, 2).then(function(r2){
+        cloudApplyLocal({picked:r2.picked, fav:r2.fav, removed:r2.removed});
+        cloudLastTs = r2.ts || 0;
+        cloudTip('已把本地状态合并到云端', 'ok');
+      });
+    }
+  }).then(function(){
+    cloudOn = true;
+    var b = document.getElementById('btncloud');
+    if(b) b.className = 'mbtn on';
+    try{ localStorage.setItem(CKEY, '1'); }catch(e){}
+    if(cloudTimer) clearInterval(cloudTimer);
+    cloudTimer = setInterval(function(){ cloudSync('pull'); }, 20000);
+  }).catch(function(e){
+    cloudTip('连接云端失败：' + e.message, 'err');
+    cloudOn = false;
+    var b2 = document.getElementById('btncloud');
+    if(b2) b2.className = 'mbtn';
+  });
+}
+
+function cloudStop(silent){
+  cloudOn = false;
+  if(cloudTimer){ clearInterval(cloudTimer); cloudTimer = null; }
+  var b = document.getElementById('btncloud');
+  if(b) b.className = 'mbtn';
+  try{ localStorage.removeItem(CKEY); }catch(e){}
+  if(!silent) cloudTip('已退出共享模式');
+}
+
+function onBtnCloud(ev){
+  ev.stopPropagation(); ev.preventDefault();
+  if(cloudOn){
+    confirmBox('退出共享', '将停止与云端同步。本地当前的勾选、收藏、删除状态会保留。<br><br>确定退出？', '退出共享',
+      function(){ closeConfirm(); cloudStop(); });
+    return;
+  }
+  confirmBox('开启共享',
+    '共享后，<b style="color:#e8b339">所有打开这个链接的人共用同一份勾选 / 收藏 / 删除状态</b>，'
+    + '谁改了别人都会看到（每 20 秒自动拉取一次，自己改动会立即上传）。<br><br>'
+    + '请选择初始方向：<br>'
+    + '<div style="margin-top:8px;line-height:1.9">'
+    + '<b>① 合并</b>（推荐）— 把本地的勾选并进云端，两边都有保留<br>'
+    + '<b>② 覆盖</b> — 丢弃本地，完全采用云端现状</div>',
+    '① 合并到云端',
+    function(){
+      closeConfirm();
+      cloudStart('merge');
+    });
+  /* 追加第二个按钮 */
+  setTimeout(function(){
+    var f = document.getElementById('cffoot');
+    if(f && document.getElementById('cfover')) return;
+    var b2 = document.createElement('button');
+    b2.className = 'pkbtn'; b2.id = 'cfover'; b2.textContent = '② 用云端覆盖';
+    b2.onclick = function(){ closeConfirm(); cloudStart('pull'); };
+    var foot = document.querySelector('#cfmodal .mfoot');
+    if(foot) foot.insertBefore(b2, foot.children[1] || null);
+  }, 0);
+}
+
+function cloudBoot(){
+  var on = false;
+  try{ on = localStorage.getItem(CKEY) === '1'; }catch(e){}
+  if(!on) return;
+  cloudOn = true;
+  var b = document.getElementById('btncloud');
+  if(b) b.className = 'mbtn on';
+  cloudFetch('GET', '/state').then(function(res){
+    var st = cloudState();
+    var merged = {
+      picked:  cloudMerge(res.picked,  st.picked),
+      fav:     cloudMerge(res.fav,     st.fav),
+      removed: cloudMerge(res.removed, st.removed)
+    };
+    cloudApplyLocal(merged);
+    cloudLastTs = res.ts || 0;
+    cloudTip('共享已开启', 'ok');
+  }).catch(function(){
+    cloudTip('云端不可达，共享暂未生效', 'warn');
+  });
+  if(cloudTimer) clearInterval(cloudTimer);
+  cloudTimer = setInterval(function(){ cloudSync('pull'); }, 20000);
 }
 
 /* ================= 启动 ================= */
@@ -1525,6 +1742,7 @@ renderYears();
 renderCards();
 renderMini();
 bootFromHash();
+cloudBoot();
 window.addEventListener('resize',function(){ clearTimeout(window._rt); window._rt=setTimeout(renderMini,120); });
 
 </script></body></html>
