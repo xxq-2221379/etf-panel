@@ -140,6 +140,8 @@ svg .yh:active{fill:rgba(232,179,57,.20)}
 .mbtn:hover{background:#232d38;border-color:#3d4a5a;color:#d7dee8}
 .mbtn:active{background:#2a2110;border-color:#5c4a16;color:#e8b339}
 #miniwrap.full .mbtn{font-size:12px;padding:3px 13px}
+.pkbtn.up{background:#1c2a3a;border-color:#2f4a6a;color:#7fb3e0}
+.pkbtn.up:hover{background:#243550;border-color:#3d6390;color:#9ccbf0}
 .mbtn.on{background:#1c2e1c;border-color:#3d5c3d;color:#7fd07f}
 .mbtn.on:hover{background:#243a24;border-color:#4e734e;color:#a0e0a0}
 #cloudtip{position:fixed;right:16px;bottom:14px;z-index:9500;font-size:11.5px;
@@ -207,7 +209,7 @@ svg .yh:active{fill:rgba(232,179,57,.20)}
 <div class="row"><span class="lb">数据区间</span><span class="btns" id="dmb"></span><span class="btns" id="dyb" style="margin-top:5px"></span></div>
 <div class="row"><span class="lb">排序</span><span class="btns" id="skb"></span></div>
 <div class="row"><span class="lb">勾选</span><span class="btns"><button class="pkbtn" onclick="allOff()">全取消</button><button class="pkbtn" onclick="topN(5)">前5</button><button class="pkbtn" onclick="topN(10)">前10</button><button class="pkbtn" onclick="topN(15)">前15</button><button class="pkbtn" onclick="topN(20)">前20</button><button class="pkbtn" onclick="selFamCur()">本家族全选</button><button class="pkbtn" onclick="toggleFull()">全屏图</button></span></div>
-<div class="row"><span class="lb">删除</span><span class="btns"><button class="pkbtn del" onclick="showRemoved()">查看已删除</button><button class="pkbtn del" onclick="askRestoreLast()">撤销上一次删除</button><button class="pkbtn del" onclick="askRestoreAll()">恢复全部</button><span id="picktxt" class="note" style="padding-top:4px"></span></span></div>
+<div class="row"><span class="lb">删除</span><span class="btns"><button class="pkbtn del" onclick="showRemoved()">查看已删除</button><button class="pkbtn del" onclick="askRestoreLast()">撤销上一次删除</button><button class="pkbtn del" onclick="askRestoreAll()">恢复全部</button> <button class="pkbtn up" id="btpush" onclick="askForcePush()" title="把当前屏幕上的勾选/收藏/删除整体覆盖到云端">上传当前状态</button><span id="picktxt" class="note" style="padding-top:4px"></span></span></div>
 <div class="note" id="datesync" style="color:#8b96a3"></div>
 <div class="note" id="datanote"></div>
 </div>
@@ -1687,6 +1689,34 @@ function cloudStart(mode){
   });
 }
 
+function cloudForcePush(){
+  if(!WORKER_URL){ toastCloud('后端地址未配置','err'); return; }
+  cloudBusy=true; toastCloud('正在上传当前状态…','warn');
+  var st={ picked: picked||{}, fav: fav||{}, removed: removed||{} };
+  cloudFetch('POST','/state/replace',st).then(function(r){
+    cloudBusy=false;
+    cloudLastTs=(r&&r.ts)?r.ts:0;
+    toastCloud('已上传：勾选 '+Object.keys(st.picked).length+' / 收藏 '+
+      Object.keys(st.fav).length+' / 删除 '+Object.keys(st.removed).length,'ok');
+    saveFav(); saveRemoved(); savePicked();
+  }).catch(function(e){
+    cloudBusy=false;
+    toastCloud('上传失败：'+(e&&e.message?e.message:e),'err');
+  });
+}
+function askForcePush(){
+  var np=0,nf=0,nr=0;
+  for(var a in picked){ if(picked[a]) np++; }
+  for(var b in fav){ if(fav[b]) nf++; }
+  for(var c in removed){ if(removed[c]) nr++; }
+  confirmBox('把当前状态上传到云端',
+    '这一步会用你<strong>当前屏幕上看到的状态</strong>整体覆盖云端，别人打开看到的就是这个。'+
+    '<div style="margin:10px 0;padding:9px 12px;background:#141a22;border-left:3px solid #e8b339;'+
+    'border-radius:3px;color:#c8d2de">勾选 <b style="color:#e8b339">'+np+'</b> 只　·　'+
+    '收藏 <b style="color:#f0453f">'+nf+'</b> 只　·　删除 <b style="color:#8b96a3">'+nr+'</b> 只</div>'+
+    '如果云端已有别人的改动会被盖掉；只想合并请用「共享」里的第①项。',
+    '上传', function(){ cloudForcePush(); });
+}
 function cloudStop(silent){
   cloudOn = false;
   if(cloudTimer){ clearInterval(cloudTimer); cloudTimer = null; }
