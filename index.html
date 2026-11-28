@@ -1722,7 +1722,7 @@ function cloudStop(silent){
   if(cloudTimer){ clearInterval(cloudTimer); cloudTimer = null; }
   var b = document.getElementById('btncloud');
   if(b) b.className = 'mbtn';
-  try{ localStorage.removeItem(CKEY); }catch(e){}
+  try{ localStorage.setItem(CKEY,'0'); }catch(e){}
   if(!silent) cloudTip('已退出共享模式');
 }
 
@@ -1758,24 +1758,20 @@ function onBtnCloud(ev){
 }
 
 function cloudBoot(){
-  var on = false;
-  try{ on = localStorage.getItem(CKEY) === '1'; }catch(e){}
-  if(!on) return;
-  cloudOn = true;
-  var b = document.getElementById('btncloud');
-  if(b) b.className = 'mbtn on';
+  var off = false;
+  try{ off = localStorage.getItem(CKEY) === '0'; }catch(e){}
+  if(off) return;   /* 用户主动退出过共享，尊重选择 */
+  /* 默认开启：打开页面即拉取云端，所有人看到同一份勾选/收藏/删除 */
   cloudFetch('GET', '/state').then(function(res){
-    var st = cloudState();
-    var merged = {
-      picked:  cloudMerge(res.picked,  st.picked),
-      fav:     cloudMerge(res.fav,     st.fav),
-      removed: cloudMerge(res.removed, st.removed)
-    };
-    cloudApplyLocal(merged);
+    cloudApplyLocal({picked:res.picked, fav:res.fav, removed:res.removed});
     cloudLastTs = res.ts || 0;
-    cloudTip('共享已开启', 'ok');
+    cloudOn = true;
+    var b = document.getElementById('btncloud');
+    if(b) b.className = 'mbtn on';
+    try{ localStorage.setItem(CKEY, '1'); }catch(e){}
+    cloudTip('已连接云端 · 共享模式', 'ok');
   }).catch(function(){
-    cloudTip('云端不可达，共享暂未生效', 'warn');
+    cloudTip('云端不可达，暂用本地状态', 'warn');
   });
   if(cloudTimer) clearInterval(cloudTimer);
   cloudTimer = setInterval(function(){ cloudSync('pull'); }, 20000);
