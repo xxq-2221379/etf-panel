@@ -820,8 +820,10 @@ function onBtnReset(ev){
 }
 /* 曲线区间还原：清终点、清一年内、清手动标记、回成立以来 */
 function resetCurve(){
+  /* 还原 = 回到「成立以来」完整初始状态：图形起点、终点、数据区间全部重置 */
   curEnd=''; spanOne=false; curveManual=false;
-  if(curYear!=='all'){ curYear='all'; }
+  curYear='all'; dataMode='all';
+  renderDataBtns();
   renderCurveNow();
   renderSyncNote();
   renderCards();
