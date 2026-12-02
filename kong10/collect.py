@@ -212,20 +212,11 @@ def main():
 
 
 def _git(rounds, now):
-    msg = f"data: kong10 更新至 {now[:16]}（{len(rounds)} 轮）"
-    cmds = [
-        ["add", "-A"],
-        ["commit", "-m", msg],
-        ["-c", "http.curloptResolve=github.com:443:20.200.245.247",
-         "push", "origin", "main"],
-    ]
-    for c in cmds:
-        r = subprocess.run(["git"] + c, cwd=HERE, capture_output=True)
-        o = (r.stdout + r.stderr).decode("utf-8", "ignore").strip()
-        print(f"git {c[0]}: rc={r.returncode} {o[:200]}")
-        if r.returncode != 0 and "nothing to commit" not in o:
-            return False
-    return True
+    import gitpush
+    gitpush.MSG_DEFAULT = f"data: kong10 更新至 {now[:16]}（{len(rounds)} 轮）"
+    ok, note = gitpush.push(HERE, "origin", "main")
+    print(f"git push: {note}")
+    return ok
 
 
 if __name__ == "__main__":

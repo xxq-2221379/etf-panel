@@ -194,20 +194,10 @@ def main():
               f"投入{r['cost']:.2f}  {r['pnl']:+.2f} ({r['pct']:+.3f}%)")
 
     if do_push:
-        import subprocess
-        def git(*a):
-            return subprocess.run(["git"] + list(a), cwd=HERE,
-                                  capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace")
-        git("add", "-A")
-        msg = f"data: 更新空仓10 模型口径 {now:%Y-%m-%d %H:%M}"
-        c = git("commit", "-m", msg)
-        if c.returncode != 0 and "nothing to commit" not in (c.stdout + c.stderr):
-            print("  [warn] commit:", (c.stdout + c.stderr).strip()[:200])
-        p = git("-c", "http.curloptResolve=github.com:443:20.200.245.247",
-                "push", "origin", "main")
-        ok = p.returncode == 0
-        print("  push:", "OK" if ok else ("FAIL " + (p.stderr or "")[:200]))
+        import gitpush
+        gitpush.MSG_DEFAULT = f"data: 更新空仓10 模型口径 {now:%Y-%m-%d %H:%M}"
+        ok, note = gitpush.push(HERE, "origin", "main")
+        print("  push:", note)
         return 0 if ok else 1
     return 0
 
