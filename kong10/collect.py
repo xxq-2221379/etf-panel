@@ -84,6 +84,30 @@ def read_all():
     return out
 
 
+def _sanity(recs):
+    """硬校验：价格必须落在前收 ±30% 内，否则判定 OCR 解析失败。
+
+    OCR 丢小数点会让价格整体放大/缩小 10/100 倍，而"数量×价格≈金额"在
+    放大后依然自洽，靠恒等式救不回来。用前收价兜底拦截，宁可报错也不写脏数据。
+    """
+    codes = {r["code"] for r in recs}
+    first = {}
+    for r in recs:
+        first.setdefault(r["code"], r["date"])
+    bad = []
+    for c in codes:
+        anch = TBL.anchors_for({c}, first[c]).get(c)
+        if not anch:
+            continue
+        for r in recs:
+            if r["code"] != c or not r["price"]:
+                continue
+            if abs(r["price"] - anch) / anch > 0.30:
+                bad.append(f"{r['date']} {c} {r['op']} {r['qty']}@{r['price']}"
+                           f"（前收 {anch}）")
+    return bad
+
+
 # ---------------- 配对成轮 ----------------
 def build_rounds(recs):
     """D 日篮子买入 → 下一交易日篮子卖出，配成一轮。
@@ -177,6 +201,14 @@ def main():
 
     d = load()
     recs = read_all()
+
+    bad = _sanity(recs)
+    if bad:
+        print("! 价格异常，拒绝写入（OCR 可能丢小数点）：")
+        for b in bad[:10]:
+            print("   ", b)
+        return 3
+
     rounds = build_rounds(recs)
     pure = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rounds]
     pending = build_pending(rounds, recs)

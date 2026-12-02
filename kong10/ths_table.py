@@ -258,8 +258,33 @@ def _dec_candidates(s):
     return out
 
 
-def _resolve(qty, price_raw, amount_raw, anchor=None):
-    """用「数量×价格≈金额」+ 小数位数最少优先 + 涨跌幅锚定 反推真实价格/金额。"""
+def _n_dec(v):
+    s = ("%.6f" % v).rstrip("0")
+    return len(s.split(".")[-1]) if "." in s else 0
+
+
+def _vote_dp(raws):
+    """从本页"小数点还在"的那些单元格里投票出该列的小数位数。
+
+    这一步很关键：OCR 丢点后 '6000×52.4=314400' 与 '6000×0.524=3144' 都自洽，
+    光靠数量×价格≈金额 判不出来，会把价格整体放大 100 倍。
+    但同一列里其它行（0.664 / 0.836 / 0.975）是明确 3 位小数，投票即可定标。
+    """
+    from collections import Counter
+    c = Counter()
+    for s in raws:
+        s = (s or "").strip()
+        if "." not in s:
+            continue
+        try:
+            c[_n_dec(float(re.sub(r"[^\d.]", "", s)))] += 1
+        except ValueError:
+            continue
+    return c.most_common(1)[0][0] if c else None
+
+
+def _resolve(qty, price_raw, amount_raw, anchor=None, dp_price=None, dp_amount=None):
+    """用「数量×价格≈金额」+ 小数位投票 + 涨跌幅锚定 反推真实价格/金额。"""
     q = None
     qs = re.sub(r"\D", "", (qty or ""))
     if qs:
@@ -276,9 +301,12 @@ def _resolve(qty, price_raw, amount_raw, anchor=None):
             score = 0
             if q and abs(q * p - a) <= max(1.0, a * 0.002):
                 score += 100
-            score -= len(("%.6f" % p).rstrip("0").split(".")[-1]) * 2
+            # 小数位与本页多数一致 → 强加分；不一致 → 扣分
+            if dp_price is not None:
+                score += 30 if _n_dec(p) == dp_price else -30 * abs(_n_dec(p) - dp_price)
+            if dp_amount is not None:
+                score += 10 if _n_dec(a) == dp_amount else -10 * abs(_n_dec(a) - dp_amount)
             if anchor:
-                # 价格不会偏离前收 30% 以上（A股/跨境ETF 都远小于此）
                 if abs(p - anchor) / anchor > 0.30:
                     score -= 500
                 score -= abs(p - anchor) / anchor * 50
@@ -298,6 +326,10 @@ def parse(rows, anchors=None, page_date=None):
     anchors:   {code: 前收价}，用涨跌幅锚定反推价格
     page_date: 「当日成交」页没有日期列，用外部传入的当天日期补上
     """
+    # 先按"是本页多数小数位"给价格/金额列定标
+    dp_price = _vote_dp([r.get("price") for r in rows])
+    dp_amount = _vote_dp([r.get("amount") for r in rows])
+
     recs = []
     for r in rows:
         code = re.sub(r"\D", "", r.get("code", ""))
@@ -312,7 +344,7 @@ def parse(rows, anchors=None, page_date=None):
             continue
         name = NAMES.get(code) or re.sub(r"[^\u4e00-\u9fa5A-Za-z]", "", r.get("name", ""))
         q, p, a = _resolve(r.get("qty"), r.get("price"), r.get("amount"),
-                           (anchors or {}).get(code))
+                           (anchors or {}).get(code), dp_price, dp_amount)
         d = re.sub(r"\D", "", r.get("date", ""))
         if not re.fullmatch(r"\d{8}", d):
             d = re.sub(r"\D", "", page_date or "")
