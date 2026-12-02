@@ -1,0 +1,10 @@
+# kong10 运行时/调试产物，不入库
+update.log
+__pycache__/
+*.pyc
+
+# 抓图与 OCR 中间文件
+_*.png
+_*.png.txt
+_*.txt
+*.png
