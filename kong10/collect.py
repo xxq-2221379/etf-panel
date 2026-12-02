@@ -167,8 +167,9 @@ def load():
 
 
 def save(d):
+    # indent 必须与 update.py 一致，否则两个脚本交替写会让 git diff 全是噪声
     with io.open(DATA, "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False, indent=1)
+        json.dump(d, f, ensure_ascii=False, indent=2)
 
 
 def main():
