@@ -58,27 +58,31 @@ def _get(url, timeout=12, retry=3):
 
 def fetch_kline(code, mk, lmt=MODEL_DAYS + 6):
     """日K（前复权）。返回 [(date, open, close), ...] 升序。
-    腾讯为主源（稳定），东财备用。"""
+
+    源顺序（2026-12-02 实测）：
+      1. 新浪 quotes.sina.cn getKLineData —— 稳定，一次给满 90 根
+      2. 东财 push2his —— 备用，会间歇 RemoteDisconnected
+      3. 腾讯 web.ifzq —— 已 501（弃用，仅留代码备查）
+    """
     sym = ("sh" if mk == 1 else "sz") + code
+
+    # --- 1. 新浪 ---
     try:
-        u = ("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-             f"?param={sym},day,,,{lmt},qfq")
+        u = ("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService"
+             f".getKLineData?symbol={sym}&scale=240&len={max(lmt, 60)}")
         j = json.loads(_get(u))
-        node = (j.get("data") or {}).get(sym) or {}
-        rows = node.get("qfqday") or node.get("day") or []
         out = []
-        for p in rows:
-            if len(p) < 3:
-                continue
+        for r in j:
             try:
-                out.append((p[0], float(p[1]), float(p[2])))
-            except ValueError:
+                out.append((r["day"], float(r["open"]), float(r["close"])))
+            except (KeyError, ValueError, TypeError):
                 continue
         if out:
-            return out
+            return out[-lmt:] if len(out) > lmt else out
     except Exception:
         pass
 
+    # --- 2. 东财 ---
     secid = ("1." if mk == 1 else "0.") + code
     u = (
         "https://push2his.eastmoney.com/api/qt/stock/kline/get"
@@ -116,6 +120,17 @@ def build_model():
     days = sorted({d for v in kl.values() for d, _, _ in v})[-MODEL_DAYS:]
     idx = {c: {d: (o, cl) for d, o, cl in v} for c, v in kl.items()}
 
+    # 丢弃只覆盖部分标的的交易日（否则那一轮会退化成"1只"、收益完全失真）
+    full = [d for d in days if all(d in idx[c] for c, _, _ in BASKET)]
+    # 当天行情未收盘时 close 是脏的，不能拿来当买入价
+    today = datetime.now().strftime("%Y-%m-%d")
+    now_t = datetime.now()
+    if full and full[-1] == today and now_t.hour < 15:
+        full = full[:-1]
+    if len(full) < 2:
+        raise RuntimeError(f"可用交易日不足（{len(full)} 天），放弃本轮模型计算")
+    days = full
+
     per_share = CAPITAL / len(BASKET)
     rounds = []
     for i in range(len(days) - 1):
@@ -138,7 +153,8 @@ def build_model():
                            "buy": buy, "sell": sell})
             cost += c
             recv += r
-        if not trades:
+        # 一轮必须 10 只齐全，否则口径不成立
+        if len(trades) != len(BASKET):
             continue
         cost, recv = round(cost, 2), round(recv, 2)
         pnl = round(recv - cost, 2)
@@ -163,10 +179,17 @@ def main():
         D = json.load(f)
 
     print("  拉取 10 只 ETF 日K ...")
-    model, days = build_model()
-    if not model:
-        print("  [error] 模型口径为空，放弃写入")
+    try:
+        model, days = build_model()
+    except Exception as e:                    # noqa: BLE001
+        print(f"  [error] 模型计算失败，保留旧数据：{e}")
         return 1
+    if not model:
+        print("  [error] 模型口径为空，放弃写入（保留旧数据）")
+        return 1
+    partial = [r for r in model if r["count"] != len(BASKET)]
+    if partial:
+        print(f"  [warn] {len(partial)} 轮不足 10 只，已丢弃")
 
     D["model"] = {
         "capital": CAPITAL,
