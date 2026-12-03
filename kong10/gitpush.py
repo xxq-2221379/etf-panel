@@ -11,13 +11,16 @@
 import subprocess
 
 # 候选 IP，按当天实测的可用性排序；失效了会自动往后试
+# 2026-12-03 实测：140.82.116.3 / 20.26.156.215 稳定通，老一批基本全挂
 GITHUB_IPS = [
-    "20.205.243.166",
+    "140.82.116.3",
+    "20.26.156.215",
     "20.27.177.113",
+    "20.205.243.166",
+    "20.200.245.247",
     "140.82.113.3",
     "4.237.22.38",
     "20.247.166.64",
-    "20.200.245.247",
 ]
 
 PROBE = "https://github.com/{slug}/info/refs?service=git-upload-pack"
@@ -25,18 +28,23 @@ SLUG = "xxq-2221379/etf-panel"
 
 
 def _curl_ok(ip, timeout=8):
-    """用 curl 探该 IP 上 git smart-http 端点是否可达。"""
+    """用 curl 探该 IP 上 git smart-http 端点是否可达。
+    网络抖动大，单次探测常假阴性，所以探两次，任一次 2xx 就算通。
+    """
     url = PROBE.format(slug=SLUG)
-    try:
-        r = subprocess.run(
-            ["curl.exe", "-s", "-o", "NUL", "-w", "%{http_code}",
-             "--max-time", str(timeout),
-             "--resolve", f"github.com:443:{ip}", url],
-            capture_output=True, text=True, timeout=timeout + 5,
-        )
-        return r.stdout.strip().startswith("2")
-    except Exception:
-        return False
+    for _ in range(2):
+        try:
+            r = subprocess.run(
+                ["curl.exe", "-s", "-o", "NUL", "-w", "%{http_code}",
+                 "--max-time", str(timeout),
+                 "--resolve", f"github.com:443:{ip}", url],
+                capture_output=True, text=True, timeout=timeout + 5,
+            )
+            if r.stdout.strip().startswith("2"):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def pick_ip():
