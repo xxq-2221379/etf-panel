@@ -22,7 +22,46 @@ import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HWND = 68372
+# 委托端窗口 HWND 不再写死：同花顺每次重启句柄都会变（实测 68372 → 265256），
+# 写死会让整个采集静默失败（读历史成交解析出 0 条）。改成按窗口标题现场找。
+HWND = 0
+TITLE_KEY = "网上股票交易系统"
+
+
+def find_hwnd():
+    """按标题找委托端主窗口；找不到返回 0。"""
+    u = ctypes.windll.user32
+    found = []
+
+    def cb(h, _l):
+        if not u.IsWindowVisible(h):
+            return True
+        n = u.GetWindowTextLengthW(h)
+        if n == 0:
+            return True
+        b = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(h, b, n + 1)
+        if TITLE_KEY in b.value:
+            r = wt.RECT()
+            u.GetWindowRect(h, ctypes.byref(r))
+            # 只要够大的主窗口，排除同名的小弹窗
+            if r.right - r.left > 800 and r.bottom - r.top > 500:
+                found.append((h, r.right - r.left, r.bottom - r.top))
+        return True
+
+    CB = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    u.EnumWindows(CB(cb), 0)
+    found.sort(key=lambda x: -x[1] * x[2])
+    return found[0][0] if found else 0
+
+
+def resolve_hwnd():
+    """返回可用句柄；会顺手把模块级 HWND 更新成现场找到的那个。"""
+    global HWND
+    h = find_hwnd()
+    if h:
+        HWND = h
+    return HWND
 
 sys.path.insert(0, HERE)
 try:
@@ -100,7 +139,11 @@ class _BMIH(ctypes.Structure):
                 ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
 
 
-def grab(hwnd=HWND):
+def grab(hwnd=None):
+    if not hwnd:
+        hwnd = resolve_hwnd()
+    if not hwnd:
+        raise RuntimeError("找不到「网上股票交易系统」窗口，委托端是不是关了？")
     r = wt.RECT()
     u.GetWindowRect(hwnd, ctypes.byref(r))
     w, h = r.right - r.left, r.bottom - r.top

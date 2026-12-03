@@ -16,8 +16,43 @@ import zlib
 u = ctypes.windll.user32
 gdi = ctypes.windll.gdi32
 
-HWND = 68372
+HWND = 0            # 现场解析：同花顺重启后句柄会变（68372 → 265256）
+TITLE_KEY = "网上股票交易系统"
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def find_hwnd():
+    """按标题找委托端主窗口，取面积最大的那个；找不到返回 0。"""
+    found = []
+
+    def cb(h, _l):
+        if not u.IsWindowVisible(h):
+            return True
+        n = u.GetWindowTextLengthW(h)
+        if n == 0:
+            return True
+        b = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(h, b, n + 1)
+        if TITLE_KEY in b.value:
+            r = wt.RECT()
+            u.GetWindowRect(h, ctypes.byref(r))
+            w, hh = r.right - r.left, r.bottom - r.top
+            if w > 800 and hh > 500:
+                found.append((h, w * hh))
+        return True
+
+    CB = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    u.EnumWindows(CB(cb), 0)
+    found.sort(key=lambda x: -x[1])
+    return found[0][0] if found else 0
+
+
+def resolve_hwnd():
+    global HWND
+    h = find_hwnd()
+    if h:
+        HWND = h
+    return HWND
 
 # 系统缩放 175%：不声明 DPI 感知时 GetWindowRect 给逻辑坐标，而 PrintWindow
 # 出的位图是物理像素，两者混用会错位。统一声明为物理像素。
@@ -128,7 +163,11 @@ def main():
         elif a == "--out":
             out = args[i + 1]
 
-    w, h, bgra = grab(HWND)
+    hwnd = resolve_hwnd()
+    if not hwnd:
+        print("! 找不到「网上股票交易系统」窗口，委托端是不是关了？")
+        return 3
+    w, h, bgra = grab(hwnd)
     if box:
         w, h, bgra = crop(w, h, bgra, box)
     w, h, bgra = scale_up(w, h, bgra, k)

@@ -17,8 +17,18 @@ sys.path.insert(0, HERE)
 import shot as S          # noqa: E402  抓图 + PNG 生成
 import ths_table as T     # noqa: E402  OCR 封装
 
-HWND = 68372
+HWND = 0            # 现场解析，别写死：同花顺重启后句柄会变
 u = S.ctypes.windll.user32
+
+
+def _hwnd(or_hwnd=None):
+    global HWND
+    if or_hwnd:
+        return or_hwnd
+    h = T.resolve_hwnd()
+    if h:
+        HWND = h
+    return HWND
 
 # 左侧树控件没被 topmost 窗口盖住的那一窄条（见 nav() 注释）
 SAFE_X = 55
@@ -70,12 +80,15 @@ def find_menu(words, label, x_max=400):
     return None
 
 
-def foreground(hwnd=HWND):
+def foreground(hwnd=None):
     """把窗口真正拿到前台。
 
     实测：SetForegroundWindow 会被前台锁挡住直接返回失败，
     必须先模拟一次 ALT 键（系统视为用户操作）才能解锁。
     """
+    hwnd = _hwnd(hwnd)
+    if not hwnd:
+        return False
     u.ShowWindow(hwnd, 9)
     time.sleep(0.2)
     VK_MENU = 0x12
@@ -101,7 +114,7 @@ def click_screen(hwnd, wx, wy):
     return sx, sy
 
 
-def nav(label, hwnd=HWND, verify=True):
+def nav(label, hwnd=None, verify=True):
     """切到左侧菜单 label 指向的页面。返回 (ok, 坐标)。
 
     坑：用户桌面上有个 Chrome 窗口是 topmost，糖住了同花顺 x>=70 的区域
@@ -115,6 +128,7 @@ def nav(label, hwnd=HWND, verify=True):
     if not pos:
         return False, None
     _, wy = pos
+    hwnd = _hwnd(hwnd)
     sx, sy = click_screen(hwnd, SAFE_X, wy)
     time.sleep(1.0)
     return True, (sx, sy)
