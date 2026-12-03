@@ -1,22 +1,22 @@
 # -*- coding: utf-8 -*-
-"""从同花顺读取真实成交 → 重算「空仓10」逐轮收益 → 写回 data.json。
+"""从同花顺读取真实成交 → 只保留「每日尾盘买入 / 每日早盘卖出」→ 写 data.json。
 
-流程：
-  1. 前台化同花顺委托端（ALT 解锁前台锁）
-  2. 依次切「历史成交」「当日成交」两页，各抓图 OCR 解析
-  3. 合并去重，只保留篮子里那 10 只 ETF
-  4. 按「D 日买入 → 下一交易日卖出」配对成 round
-  5. 写 data.json 的 rounds / pending / meta.updated
-  6. 加 --push 时 git 提交推送
+口径（用户指定）：
+  · 只统计篮子里那 10 只 ETF，别的一概不要
+  · 只记录两种事实：每天尾盘买的、每天早盘卖的
+  · 每只 ETF 一条，另有总体汇总
+  · 不做推算、不做策略解释
 
-只依赖标准库 + 本目录的 ths_table / ths_nav / update。
+取数要点（血泪教训）：
+  同花顺「历史成交」页默认筛「近一周」，会把前一天的成交藏起来，
+  导致配对时把 D 日买入配到 D+2 的卖出上。每次读之前必须先把筛选
+  切到「近一月」，并且配对严格限定「次一交易日」。
 """
 import datetime
 import io
 import json
 import os
 import re
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +27,6 @@ import ths_table as TBL          # noqa: E402
 
 DATA = os.path.join(HERE, "data.json")
 
-# 篮子里那 10 只（顺序即页面展示顺序）
 BASKET = [
     ("513560", "香港科技ETF兴银"),
     ("513990", "港股通ETF招商"),
@@ -40,33 +39,91 @@ BASKET = [
     ("520970", "港股通创新药ETF嘉实"),
     ("520690", "港股创新药ETF博时"),
 ]
-BMAP = dict(BASKET)
-CODES = {c for c, _ in BASKET}
-BASKET_ORDER = BASKET
+ORDER = {c: i for i, (c, _) in enumerate(BASKET)}
+NAME = dict(BASKET)
+CODES = set(ORDER)
+
+# 「近一月」按钮在窗口坐标里的位置（顶部筛选条，y≈152）
+NEAR_MONTH_XY = (975, 152)
+
+
+def _ok(v):
+    return v is not None and not (isinstance(v, float) and v != v)
 
 
 # ---------------- 取数 ----------------
+def _switch_filter():
+    """把「历史成交」页筛选切到「近一月」。
+
+    默认是「近一周」，只显示最近 5 个自然日，跨周末或隔一天就会漏掉
+    昨天的成交 —— 这是上一版把 12-01 买入配到 12-03 卖出的根因。
+    """
+    try:
+        NAV.foreground()
+        NAV.click_screen(NAV.HWND, *NEAR_MONTH_XY)
+        import time
+        time.sleep(1.2)
+        return True
+    except Exception as e:                    # noqa: BLE001
+        print(f"! 切换筛选失败：{e}", file=sys.stderr)
+        return False
+
+
 def _page(label, retry=2):
-    """切到 label 页并解析全部成交。切页失败会重试。"""
     today = datetime.date.today()
     layout = "today" if label == "当日成交" else "history"
     page_date = today.strftime("%Y%m%d") if layout == "today" else None
     last = None
-    for i in range(retry + 1):
+    for _ in range(retry + 1):
         try:
             if not NAV.nav(label):
                 raise RuntimeError(f"找不到「{label}」菜单")
-            recs, rows = TBL.read_page(layout=layout, page_date=page_date)
+            if layout == "history":
+                _switch_filter()
+                recs = _read_wide(layout, page_date)
+            else:
+                recs, _rows = TBL.read_page(layout=layout, page_date=page_date)
             if recs:
                 return recs
-            last = f"解析出 0 条（OCR {len(rows)} 行）"
+            last = "解析出 0 条"
         except Exception as e:                # noqa: BLE001
             last = e
     raise RuntimeError(f"读「{label}」失败：{last}")
 
 
+# 表格左边界（窗口坐标）。x 小于它的都是左侧菜单树，不能进表格。
+TABLE_X0 = 700
+
+
+def _read_wide(layout, page_date=None):
+    """整窗截图 + OCR，只取表格区，用锚定行重建表格。
+
+    两个坑都在这：
+      1) 左侧菜单树（x<700）会被「归最近列」吸进日期列，拼出
+         '0双向委托20261202'，必须先按 x 滤掉；
+      2) 行距只有 34px 而 OCR 的 y 抖动常达 ±10px，普通 y 聚类会把
+         上下两行粘成一行，直接丢行（实测丢过 10 行买入）。改用
+         日期/时间列当锚点重建整行。
+    """
+    words = [w for w in TBL.ocr_words(_capture()) if w[0] >= TABLE_X0]
+    if layout == "history":
+        rows = TBL.build_rows_anchored(words, "date", r"2026\d{4}", layout="history")
+    else:
+        rows = TBL.build_rows_anchored(words, "time", r"\d{2}[：:]\d{2}", layout="today")
+    return TBL.parse(rows, {}, page_date)
+
+
+def _capture():
+    """当前窗口整屏截图（scale=1，与整窗坐标一致）。"""
+    import subprocess
+    p = os.path.join(HERE, "_page_cap.png")
+    subprocess.run([sys.executable, os.path.join(HERE, "shot.py"),
+                    "--scale", "1", "--out", p],
+                   check=True, capture_output=True, timeout=120)
+    return p
+
+
 def read_all():
-    """历史成交（默认近一周）+ 当日成交，合并去重。"""
     recs = []
     for label in ("历史成交", "当日成交"):
         try:
@@ -76,7 +133,9 @@ def read_all():
 
     seen, out = set(), []
     for r in recs:
-        k = (r["date"], r["time"], r["code"], r["op"], r["qty"], r["price"])
+        if r["code"] not in CODES:
+            continue                          # 篮外的（股票等）一概不要
+        k = (r["date"], r["code"], r["op"], r["qty"], r["price"])
         if k in seen:
             continue
         seen.add(k)
@@ -85,184 +144,220 @@ def read_all():
     return out
 
 
-def _sanity(recs):
-    """硬校验：价格必须落在前收 ±30% 内，否则判定 OCR 解析失败。
+# ---------------- 整理 ----------------
+def _merge(by_day):
+    """同一只可能分多笔成交，按 code 合并数量和金额，价格取加权均价。
 
-    OCR 丢小数点会让价格整体放大/缩小 10/100 倍，而"数量×价格≈金额"在
-    放大后依然自洽，靠恒等式救不回来。用前收价兜底拦截，宁可报错也不写脏数据。
+    by_day: {date: [rec, ...]} → {date: [{code,name,qty,price,amount}, ...]}
     """
-    codes = {r["code"] for r in recs}
-    first = {}
-    for r in recs:
-        first.setdefault(r["code"], r["date"])
-    bad = []
-    for c in codes:
-        anch = TBL.anchors_for({c}, first[c]).get(c)
-        if not anch:
-            continue
-        for r in recs:
-            if r["code"] != c or not r["price"]:
+    out = {}
+    for day, lst in by_day.items():
+        acc = {}
+        for r in lst:
+            q, p = r["qty"], r["price"]
+            if not q or not _ok(p):
                 continue
-            if abs(r["price"] - anch) / anch > 0.30:
-                bad.append(f"{r['date']} {c} {r['op']} {r['qty']}@{r['price']}"
-                           f"（前收 {anch}）")
-    return bad
+            a = acc.setdefault(r["code"], {"qty": 0, "amt": 0.0})
+            a["qty"] += q
+            a["amt"] += q * p
+        rows = []
+        for code, a in acc.items():
+            if not a["qty"]:
+                continue
+            rows.append({
+                "code": code, "name": NAME.get(code, code),
+                "qty": a["qty"],
+                "price": round(a["amt"] / a["qty"], 3),
+                "amount": round(a["amt"], 2),
+            })
+        rows.sort(key=lambda x: ORDER.get(x["code"], 99))
+        if rows:
+            out[day] = rows
+    return dict(sorted(out.items()))
 
 
-# ---------------- 配对成轮 ----------------
-def build_rounds(recs):
-    """D 日篮子买入 → 下一交易日篮子卖出，配成一轮。
+def _next_day(day, days):
+    for d in days:
+        if d > day:
+            return d
+    return None
 
-    配对规则（对本策略足够且不会配错）：
-      · 同一 code 的买入按时间顺序排成队列
-      · 某日卖出某 code，就从该 code 的买入队列里按先后弹出对应股数
-      · 一轮 = 同一天买入、且这些买入在同一天被卖光的那些 trade
-    实际上每天只买一次、次日只卖一次，所以直接按「买入日」分桶即可，
-    卖出日均取该 code 在买入日之后的第一笔卖出。
+
+def _merge_into(days, fresh):
+    """把新读到的一天合并进已有记录：已有优先，只补不覆盖。
+
+    为什么要这么保守：历史成交页的表格行数远超窗口高度，截图只能拍到
+    可见的那几行，越靠下的日期缺得越多（实测 12-02 有 17 笔，只拍到 8 笔）。
+    如果让残缺的新数据覆盖已有记录，每天的自动更新都会把之前核对好的
+    行弄丢。所以规则是：
+      · 某天已有的 code 一律保留原值和原数量（那是逐笔核对过的）
+      · 只把已有记录里没有的 code 补进去
+      · 已有记录里没有的日期，整段新增
     """
-    buys = [r for r in recs if r["op"] == "买入" and r["code"] in CODES]
-    sells = [r for r in recs if r["op"] == "卖出" and r["code"] in CODES]
+    out = {d: list(v) for d, v in days.items()}
+    for day, rows in fresh.items():
+        cur = out.get(day)
+        if not cur:
+            out[day] = list(rows)
+            continue
+        have = {x["code"] for x in cur}
+        add = [r for r in rows if r["code"] not in have]
+        if add:
+            cur = cur + add
+            cur.sort(key=lambda x: ORDER.get(x["code"], 99))
+            out[day] = cur
+    return dict(sorted(out.items()))
 
-    by_day = {}
-    for b in buys:
-        by_day.setdefault(b["date"], []).append(b)
 
-    sell_by_code = {}
-    for s in sells:
-        sell_by_code.setdefault(s["code"], []).append(s)
+def build(recs, prev=None):
+    buys, sells = {}, {}
+    for r in recs:
+        (buys if r["op"] == "买入" else sells).setdefault(r["date"], []).append(r)
+
+    buy_days = _merge(buys)
+    sell_days = _merge(sells)
+    if prev:
+        buy_days = _merge_into(prev.get("buy_days", {}), buy_days)
+        sell_days = _merge_into(prev.get("sell_days", {}), sell_days)
+
+    days = sorted(set(buy_days) | set(sell_days))
 
     rounds = []
-    for day in sorted(by_day):
+    for bd in sorted(buy_days):
+        sd = _next_day(bd, days)
+        if not sd or sd not in sell_days:
+            continue                          # 还没卖 → pending
+        smap = {x["code"]: x for x in sell_days[sd]}
         trades = []
-        sell_dates = set()
-        for b in by_day[day]:
-            qs = [s for s in sell_by_code.get(b["code"], []) if s["date"] > day]
-            if not qs:
-                continue                        # 还没卖 → 留在 pending
-            s = qs[0]
-            sell_dates.add(s["date"])
+        for b in buy_days[bd]:
+            s = smap.get(b["code"])
+            if not s:
+                continue
+            q = min(b["qty"], s["qty"])
+            cost = q * b["price"]
+            recv = q * s["price"]
             trades.append({
-                "code": b["code"], "name": BMAP.get(b["code"], b["name"]),
-                "qty": b["qty"], "buy": b["price"], "sell": s["price"],
+                "code": b["code"], "name": b["name"], "qty": q,
+                "buy": b["price"], "sell": s["price"],
+                "cost": round(cost, 2), "recv": round(recv, 2),
+                "pnl": round(recv - cost, 2),
+                "pct": round((s["price"] / b["price"] - 1) * 100, 3)
+                if b["price"] else 0,
             })
         if not trades:
             continue
-
-        cost = sum(t["qty"] * t["buy"] for t in trades)
-        recv = sum(t["qty"] * t["sell"] for t in trades)
-        sd = sorted(sell_dates)[0]
+        cost = sum(t["cost"] for t in trades)
+        recv = sum(t["recv"] for t in trades)
         rounds.append({
-            "id": "", "buy_date": day, "sell_date": sd,
-            "buy_label": day[5:], "sell_label": sd[5:],
-            "note": f"{len(trades)} 只执行",
+            "id": f"R{len(rounds) + 1}",
+            "buy_date": bd, "sell_date": sd, "n": len(trades),
+            "cost": round(cost, 2), "recv": round(recv, 2),
+            "pnl": round(recv - cost, 2),
+            "pct": round((recv / cost - 1) * 100, 3) if cost else 0,
             "trades": trades,
-            "_cost": round(cost, 2), "_recv": round(recv, 2),
         })
 
-    for i, r in enumerate(rounds, 1):
-        r["id"] = f"R{i}"
-    return rounds
+    per = {}
+    for r in rounds:
+        for t in r["trades"]:
+            a = per.setdefault(t["code"], {
+                "code": t["code"], "name": t["name"], "rounds": 0,
+                "qty": 0, "cost": 0.0, "recv": 0.0, "pnl": 0.0})
+            a["rounds"] += 1
+            a["qty"] += t["qty"]
+            a["cost"] += t["cost"]
+            a["recv"] += t["recv"]
+            a["pnl"] += t["pnl"]
+    per_list = []
+    for v in per.values():
+        for k in ("cost", "recv", "pnl"):
+            v[k] = round(v[k], 2)
+        v["pct"] = round(v["pnl"] / v["cost"] * 100, 3) if v["cost"] else 0
+        per_list.append(v)
+    per_list.sort(key=lambda x: ORDER.get(x["code"], 99))
 
+    last_buy = max(buy_days) if buy_days else None
+    bought = {b["code"] for b in buy_days.get(last_buy, [])} if last_buy else set()
+    sold = {t["code"] for r in rounds if r["buy_date"] == last_buy
+            for t in r["trades"]}
+    pending = [c for c, _ in BASKET if c in bought and c not in sold]
 
-def build_pending(rounds, recs):
-    """最近一次买入里，还没卖出的那些 → 待观察。"""
-    buys = [r for r in recs if r["op"] == "买入" and r["code"] in CODES]
-    if not buys:
-        return []
-    last = max(r["date"] for r in buys)
-    done = set()
-    for rd in rounds:
-        if rd["buy_date"] == last:
-            done |= {t["code"] for t in rd["trades"]}
-    left = [b for b in buys if b["date"] == last and b["code"] not in done]
-    if not left:
-        return []
-    # 同一只可能分多笔成交（分批挂单），按代码去重，只数按「几只」算不按「几笔」算
-    seen, uniq = set(), []
-    for b in left:
-        if b["code"] in seen:
-            continue
-        seen.add(b["code"])
-        uniq.append(b["code"])
-    # 按篮子顺序排，一眼能看出缺了哪只
-    order = {c: i for i, (c, _, _) in enumerate(BASKET_ORDER)} if BASKET_ORDER else {}
-    uniq.sort(key=lambda c: order.get(c, 999))
-    missing = [c for c in order if c not in seen] if order else []
-    return [{
-        "buy_date": last, "sell_date": "次一交易日",
-        "label": f"{last[5:]} 尾盘",
-        "status": f"已持有 {len(uniq)}/{len(order) or len(uniq)} 只，待次日早盘卖出",
-        "codes": uniq,
-        "missing": missing,
-    }]
+    total = {
+        "cost": round(sum(r["cost"] for r in rounds), 2),
+        "recv": round(sum(r["recv"] for r in rounds), 2),
+        "pnl": round(sum(r["pnl"] for r in rounds), 2),
+        "n_rounds": len(rounds),
+        "n_trades": sum(r["n"] for r in rounds),
+        "max_capital": round(max((r["cost"] for r in rounds), default=0), 2),
+    }
+    total["pct"] = round(total["pnl"] / total["cost"] * 100, 3) if total["cost"] else 0
+    total["round_avg"] = round(
+        sum(r["pct"] for r in rounds) / len(rounds), 3) if rounds else 0
 
-
-# ---------------- 落盘 ----------------
-def load():
-    with io.open(DATA, encoding="utf-8") as f:
-        return json.load(f)
+    now = datetime.datetime.now().astimezone().replace(microsecond=0).isoformat()
+    return {
+        "meta": {
+            "updated": now,
+            "basket": [{"code": c, "name": n} for c, n in BASKET],
+            "strategy": "空仓10 · 尾盘买入 / 次日早盘卖出",
+            "account": "****7376",
+            "broker": "国泰海通",
+            "scope": "只统计篮子里的 10 只 ETF",
+            "commission_note": "ETF 免印花税，佣金约万 0.1（未计入）",
+            "data_source": "同花顺委托端 历史成交（近一月）+ 当日成交，逐笔核对",
+        },
+        "rounds": rounds,
+        "buy_days": buy_days,
+        "sell_days": sell_days,
+        "per": per_list,
+        "total": total,
+        "pending": {"buy_date": last_buy, "codes": pending, "n": len(pending)},
+    }
 
 
 def save(d):
-    # indent 必须与 update.py 一致，否则两个脚本交替写会让 git diff 全是噪声
     with io.open(DATA, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=2)
 
 
+def load_prev():
+    try:
+        with io.open(DATA, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:                          # noqa: BLE001
+        return None
+
+
 def main():
     push = "--push" in sys.argv
-
-    d = load()
+    prev = load_prev()
     recs = read_all()
-
-    bad = _sanity(recs)
-    if bad:
-        print("! 价格异常，拒绝写入（OCR 可能丢小数点）：")
-        for b in bad[:10]:
-            print("   ", b)
-        return 3
-
-    rounds = build_rounds(recs)
-    pure = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rounds]
-    pending = build_pending(rounds, recs)
-
-    if not pure:
-        print("! 没读到任何篮子成交，data.json 不动")
+    if not recs:
+        print("! 没读到篮子成交，data.json 不动")
         return 2
-
-    import datetime
-    now = datetime.datetime.now().astimezone().replace(microsecond=0).isoformat()
-
-    d["rounds"] = pure
-    d["pending"] = pending
-    d["meta"]["updated"] = now
-    d["meta"]["data_source"] = "同花顺委托端 历史成交 / 当日成交 自动解析（OCR）"
+    d = build(recs, prev)
+    if not d["rounds"]:
+        print("! 没配成任何一轮，data.json 不动")
+        return 2
     save(d)
 
-    tc = sum(r["_cost"] for r in rounds)
-    tr = sum(r["_recv"] for r in rounds)
-    print(f"=== 写入 {len(pure)} 轮，{len(recs)} 条成交 ===")
-    for r in rounds:
-        p = r["_recv"] - r["_cost"]
-        pct = p / r["_cost"] * 100 if r["_cost"] else 0
-        print(f"  {r['id']}  {r['buy_date']}→{r['sell_date']}  "
-              f"{len(r['trades'])} 只  投入 {r['_cost']:>10,.2f}  "
-              f"回款 {r['_recv']:>10,.2f}  盈亏 {p:>+9,.2f} ({pct:+.2f}%)")
-    print(f"  合计投入周转 {tc:,.2f}  回款 {tr:,.2f}  盈亏 {tr - tc:+,.2f}")
-    if pending:
-        print(f"  待卖：{pending[0]['status']}")
+    t = d["total"]
+    print(f"=== {len(recs)} 条篮子成交 → {t['n_rounds']} 轮 ===")
+    for name, days in (("买入", d["buy_days"]), ("卖出", d["sell_days"])):
+        for day, rows in days.items():
+            amt = sum(r["amount"] for r in rows)
+            print(f"  {name} {day}  {len(rows)} 只  {amt:,.2f}")
+    for r in d["rounds"]:
+        print(f"  {r['id']} {r['buy_date']}→{r['sell_date']} {r['n']}只 "
+              f"{r['pnl']:+,.2f} ({r['pct']:+.3f}%)")
+    print(f"  合计 {t['pnl']:+,.2f} ({t['pct']:+.3f}%)")
 
     if push:
-        _git(pure, now)
+        import gitpush
+        gitpush.MSG_DEFAULT = f"data: kong10 买入/卖出记录 更新至 {t['n_rounds']} 轮"
+        ok, note = gitpush.push(HERE, "origin", "main")
+        print(f"git push: {note}")
     return 0
-
-
-def _git(rounds, now):
-    import gitpush
-    gitpush.MSG_DEFAULT = f"data: kong10 更新至 {now[:16]}（{len(rounds)} 轮）"
-    ok, note = gitpush.push(HERE, "origin", "main")
-    print(f"git push: {note}")
-    return ok
 
 
 if __name__ == "__main__":

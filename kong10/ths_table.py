@@ -233,6 +233,50 @@ def build_rows(words, scale, ox, oy, layout="history"):
     return rows
 
 
+def build_rows_anchored(words, anchor_key, pattern, tol=9, layout="history"):
+    """以某一列（日期/时间）里符合 pattern 的字为锚点，重建整行。
+
+    比 build_rows 的「y 距离聚类」稳得多：同花顺行距只有 34px，OCR 的
+    y 抖动常达 ±10px，聚类会把上下两行粘成一行，拼出两套数字，整行作废
+    （实测丢了 10 行买入）。而日期/时间列每行必有一个、且格式固定，
+    拿它当锚就不会错行。
+    """
+    cols = LAYOUTS.get(layout, COLS)
+    rng = [(lo, hi) for k, lo, hi in cols if k == anchor_key]
+    if not rng:
+        return []
+    alo, ahi = rng[0]
+
+    anchors = []
+    for x, y, w, t in words:
+        if alo <= x < ahi and re.search(pattern, t or ""):
+            anchors.append(y)
+    anchors.sort()
+    merged = []
+    for y in anchors:
+        if merged and abs(merged[-1] - y) < 4:      # 同一行的重复锚点
+            continue
+        merged.append(y)
+
+    rows = []
+    for ay in merged:
+        cells = {k: [] for k, _, _ in cols}
+        for x, y, w, t in words:
+            if abs(y - ay) > tol:
+                continue
+            best = None
+            for k, lo, hi in cols:
+                if lo <= x < hi:
+                    best = k
+                    break
+            if best is None:                          # 落列外 → 归最近列
+                best = min(cols, key=lambda c: min(abs(x - c[1]), abs(x - c[2])))[0]
+            cells[best].append((x, t))
+        rows.append({"y": round(ay, 1),
+                     **{k: "".join(t for _, t in sorted(v)) for k, v in cells.items()}})
+    return rows
+
+
 def _dec_candidates(s):
     """OCR 常把小数点吃掉：'0664'→0.664、'23940'→23.94。
     枚举所有插点位置（最多 3 位小数），交给恒等式挑。"""
