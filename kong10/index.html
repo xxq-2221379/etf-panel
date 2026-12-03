@@ -66,6 +66,7 @@ tr.sum td:first-child{color:#c5cedb;font-size:12.5px}
 <div class="cards" id="cards"></div>
 <div id="body"></div>
 <div id="model"></div>
+<div id="stats"></div>
 
 <div class="foot"><b>空仓10 策略看板</b>　·　数据来源：同花顺委托端历史成交 / 当日成交逐笔核对　·　
 每天 10:00、16:00 自动更新</div>
@@ -75,6 +76,13 @@ tr.sum td:first-child{color:#c5cedb;font-size:12.5px}
 const F=(x,d=2)=>x.toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d});
 const S=v=>v>0?'up':(v<0?'dn':'fl');
 const P=v=>(v>=0?'+':'')+v.toFixed(2)+'%';
+
+// 篮子十只（顺序即展示顺序），与 collect.py / update.py 的 BASKET 保持一致
+const BM=[['513560','香港科技ETF兴银'],['513990','港股通ETF招商'],['159557','恒生医疗ETF嘉实'],
+          ['513230','港股通消费ETF华夏'],['513310','中韩半导体ETF华泰柏瑞'],['513280','恒生生物科技ETF汇添富'],
+          ['513060','恒生医疗ETF博时'],['159718','港股医药ETF平安'],['520970','港股通创新药ETF嘉实'],
+          ['520690','港股创新药ETF博时']];
+const BMAP=Object.fromEntries(BM);
 
 function calc(round){
   const rows=round.trades.map(t=>{
@@ -153,6 +161,24 @@ fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
   <td class="${S(totPnl)}">${totPnl>=0?'+':''}${F(totPnl)}</td>
   <td class="${S(totPnl)}">${P(pctTurn)}</td><td></td></tr></tbody></table>`;
 
+  (D.pending||[]).forEach(p=>{
+    const n=(p.codes||[]).length, tot=BM.length;
+    const lost=(p.missing||[]).filter(c=>p.codes.indexOf(c)<0);
+    let s=`<div class="note" style="border-left-color:var(--amber)">`
+     +`<b>${p.label} 在途持仓 ${n}/${tot} 只</b>：`;
+    s+=(p.codes||[]).map(c=>`${BMAP[c]||c} <span class="code">${c}</span>`).join('、');
+    if(lost.length){
+      s+=`<br><b style="color:var(--amber)">未成交/未买入 ${lost.length} 只</b>：`
+       +lost.map(c=>`${BMAP[c]||c} <span class="code">${c}</span>`).join('、')
+       +'　—— 这几只今晚不在持仓里，次日开盘无需卖出。';
+    }
+    if(p.raw_count&&p.raw_count>n){
+      s+=`<br><span style="color:var(--fl)">注：成交记录 ${p.raw_count} 笔，按标的去重后为 ${n} 只（同一只分批成交）。</span>`;
+    }
+    s+=`</div>`;
+    html+=s;
+  });
+
   html+=`<div class="note"><b>合计行的投入是周转额，不是本金。</b>
   每天尾盘买、次日早盘卖，钱当天用完次日就回款再投下一轮 ——
   两轮用的是同一笔钱，不能相加当本金。真正占用资金 ${F(cap)} 元，
@@ -177,6 +203,7 @@ fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
   document.getElementById('body').innerHTML=html;
 
   renderModel(D);
+  renderStats(D);
 }).catch(e=>{
   document.getElementById('body').innerHTML=
    '<div class="note warn"><b>数据加载失败：</b>'+e.message+'</div>';
@@ -219,5 +246,107 @@ function renderModel(D){
   el.innerHTML=h;
 }
 
+/* ============ 全样本统计（stats.py 生成） ============ */
+function renderStats(D){
+  const ST=D.stats;
+  const el=document.getElementById('stats');
+  if(!ST||!ST.per||!ST.per.length){ el.innerHTML=''; return; }
+
+  const R=ST.round, SG=ST.single;
+  const mx=Math.max(...ST.per.map(p=>Math.abs(p.mean)),0.01);
+
+  let h='<h2>全样本统计<span>十只合并回溯，用来判断这套策略本身靠不靠谱</span></h2>';
+
+  h+=`<div class="note" style="border-left-color:var(--blue)">
+  这一段<b>不看实际成交</b>，纯粹按策略定义在最长可用历史上逐日模拟：
+  ${ST.window[0]} 起至 ${ST.window[1]}，共 <b>${ST.n_rounds} 轮</b> / <b>${ST.n_singles} 单笔</b>。
+  行情源 ${ST.source}。</div>`;
+
+  h+='<div class="cards" style="margin-top:16px">'
+   +`<div class="card"><div class="k">轮级均值（每轮十只等权）</div>
+     <div class="v ${S(R.mean)}">${P(R.mean)}</div>
+     <div class="n">中位 ${P(R.median)}　σ ${R.sd.toFixed(3)}%　t=${R.t}</div></div>`
+   +`<div class="card"><div class="k">轮级胜率</div>
+     <div class="v">${R.win}%</div>
+     <div class="n">${ST.n_rounds} 轮里赚 ${Math.round(R.win/100*ST.n_rounds)} 轮</div></div>`
+   +`<div class="card"><div class="k">单笔均值（十只 × 每轮）</div>
+     <div class="v ${S(SG.mean)}">${P(SG.mean)}</div>
+     <div class="n">胜率 ${SG.win}%　t=${SG.t}（n=${ST.n_singles}）</div></div>`
+   +`<div class="card"><div class="k">理想复利累计</div>
+     <div class="v ${S(R.cum)}">${R.cum>=0?'+':''}${R.cum.toFixed(1)}%</div>
+     <div class="n">未扣滑点，见下方敏感性</div></div>`
+   +'</div>';
+
+  h+=`<div class="note warn"><b>别只看均值。</b>
+  轮级均值 ${P(R.mean)} 看着不多，但它是<b>毛收益</b>——
+  这个策略的成交价必须精确到「收盘价买、开盘价卖」，滑点吃掉 10bp/边就基本归零。
+  真实能不能拿到手，取决于尾盘最后几分钟和集合竞价的成交质量，不是回测能给答案的。</div>`;
+
+  /* 每只 */
+  h+='<h2>十只分标的<span>哪几只真正在贡献收益</span></h2>';
+  h+='<table><thead><tr><th>代码</th><th>名称</th><th>样本</th><th>均值</th>'
+   +'<th>中位</th><th>t 值</th><th>胜率</th><th>强度</th><th>累计</th></tr></thead><tbody>';
+  ST.per.forEach(p=>{
+    const w=(Math.abs(p.mean)/mx*100).toFixed(1);
+    const strong=p.t>=3?'ok':'';
+    h+=`<tr><td class="code">${p.code}</td><td>${p.name}</td><td>${p.n}</td>
+    <td class="${S(p.mean)}">${P(p.mean)}</td>
+    <td class="${S(p.median)}">${P(p.median)}</td>
+    <td class="${p.t>=3?'up':(p.t>=2?'fl':'dn')}">${p.t.toFixed(2)}</td>
+    <td>${p.win}%</td>
+    <td class="barcell"><div class="barwrap"><div class="bar ${S(p.mean)}" style="width:${w}%"></div></div></td>
+    <td class="${S(p.cum)}">${p.cum>=0?'+':''}${p.cum.toFixed(2)}%</td></tr>`;
+  });
+  h+='</tbody></table>';
+  h+=`<div class="note"><b>t 值 ≥ 2 才算统计上站得住</b>（红字 ≥3、灰字 2~3、绿字 &lt;2）。
+  ${ST.per.filter(p=>p.t<1.5).map(p=>p.name).join('、')||'—'} 这几只其实<b>测不出显著收益</b>，
+  均值是被少数极端日拉起来的。收益高度集中在榜首那只，
+  它的累计 ${ST.per[0].cum.toFixed(0)}% 占了全篮子的大头，波动也最大。</div>`;
+
+  /* 过滤规则检验 */
+  if(ST.filter&&ST.filter.length){
+    h+='<h2>「跌超阈值就不买」这条规则对吗<span>实测被剔除那批的次日表现</span></h2>';
+    h+='<table><thead><tr><th>当日跌幅超过</th><th>被剔除笔数</th><th>剔除后次日均值</th>'
+     +'<th>剔除胜率</th><th>保留笔数</th><th>保留后次日均值</th><th>保留胜率</th><th>差</th></tr></thead><tbody>';
+    ST.filter.forEach(f=>{
+      const bad=f.diff>0;
+      h+=`<tr><td>&gt; ${f.thr.toFixed(1)}%</td><td>${f.out_n}</td>
+      <td class="${S(f.out_mean)}">${P(f.out_mean)}</td><td>${f.out_win}%</td>
+      <td>${f.keep_n}</td><td class="${S(f.keep_mean)}">${P(f.keep_mean)}</td>
+      <td>${f.keep_win}%</td>
+      <td class="${bad?'up':'fl'}">${f.diff>=0?'+':''}${f.diff.toFixed(3)}pp</td></tr>`;
+    });
+    h+='</tbody></table>';
+    h+=`<div class="note warn"><b>结论：这条规则方向是反的。</b>
+    被「跌超阈值就剔除」砍掉的那批，次日开盘表现<b>反而更好</b>（差值为正、且跌幅越大越明显）。
+    也就是说，<b>跌得狠的那些恰恰是隔夜回补最猛的</b>，把它们过滤掉是在扔好牌。
+    建议要么取消这条过滤，要么反过来把大跌日当加仓机会——但注意样本量，跌 5% 一档只有几十笔，
+    统计上够看、实盘不敢重仓。</div>`;
+  }
+
+  /* 分段稳定性 */
+  if(ST.segments&&ST.segments.length){
+    h+='<h2>分段稳定性<span>每 60 轮一段，看是不是只靠某一段行情</span></h2>';
+    h+='<table><thead><tr><th>区间</th><th>轮数</th><th>均值</th><th>该段累计</th><th>强度</th></tr></thead><tbody>';
+    const smx=Math.max(...ST.segments.map(s=>Math.abs(s.cum)),0.01);
+    ST.segments.forEach(s=>{
+      const w=(Math.abs(s.cum)/smx*100).toFixed(1);
+      h+=`<tr><td>${s.from} → ${s.to}</td><td>${s.n}</td>
+      <td class="${S(s.mean)}">${P(s.mean)}</td>
+      <td class="${S(s.cum)}">${s.cum>=0?'+':''}${s.cum.toFixed(2)}%</td>
+      <td class="barcell"><div class="barwrap"><div class="bar ${S(s.cum)}" style="width:${w}%"></div></div></td></tr>`;
+    });
+    const neg=ST.segments.filter(s=>s.cum<0).length;
+    h+='</tbody></table>';
+    h+=`<div class="note">${ST.segments.length} 段里 ${ST.segments.length-neg} 段为正、${neg} 段为负。
+    ${neg===0?'每一段都能赚钱——至少在样本内是这样，说明不是单靠某段行情吃饭。'
+    :'有 '+neg+' 段是亏的，说明这套策略会经历明显的回撤期，别指望每天都赚。'}</div>`;
+  }
+
+  h+=`<div class="foot">统计更新于 <b>${(ST.updated||'').replace('T',' ').slice(0,16)}</b>　·　
+  行情：${ST.source}　·　区间 ${ST.window[0]} ~ ${ST.window[1]}</div>`;
+
+  el.innerHTML=h;
+}
 </script>
 </body></html>

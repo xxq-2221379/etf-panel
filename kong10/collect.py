@@ -42,6 +42,7 @@ BASKET = [
 ]
 BMAP = dict(BASKET)
 CODES = {c for c, _ in BASKET}
+BASKET_ORDER = BASKET
 
 
 # ---------------- 取数 ----------------
@@ -176,11 +177,23 @@ def build_pending(rounds, recs):
     left = [b for b in buys if b["date"] == last and b["code"] not in done]
     if not left:
         return []
+    # 同一只可能分多笔成交（分批挂单），按代码去重，只数按「几只」算不按「几笔」算
+    seen, uniq = set(), []
+    for b in left:
+        if b["code"] in seen:
+            continue
+        seen.add(b["code"])
+        uniq.append(b["code"])
+    # 按篮子顺序排，一眼能看出缺了哪只
+    order = {c: i for i, (c, _, _) in enumerate(BASKET_ORDER)} if BASKET_ORDER else {}
+    uniq.sort(key=lambda c: order.get(c, 999))
+    missing = [c for c in order if c not in seen] if order else []
     return [{
         "buy_date": last, "sell_date": "次一交易日",
         "label": f"{last[5:]} 尾盘",
-        "status": f"已买入 {len(left)} 只，待次日早盘卖出",
-        "codes": [b["code"] for b in left],
+        "status": f"已持有 {len(uniq)}/{len(order) or len(uniq)} 只，待次日早盘卖出",
+        "codes": uniq,
+        "missing": missing,
     }]
 
 
