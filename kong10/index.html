@@ -45,6 +45,16 @@ tr.miss td{color:#6b7583}
 .day .d{font-size:14.5px;font-weight:640;color:#cfd8e5}
 .day .t{font-size:12px;color:#6b7583}
 .day .p{font-size:12.5px;margin-left:auto;font-weight:600}
+.rnd{margin-bottom:22px}
+.rnd .rh{display:flex;align-items:baseline;gap:10px;padding:11px 14px;
+ background:var(--card2);border:1px solid var(--line);border-bottom:none;
+ border-radius:12px 12px 0 0}
+.rnd .ri{font-size:11.5px;font-weight:700;color:#0d1117;background:var(--blue);
+ border-radius:5px;padding:1px 7px;letter-spacing:.3px}
+.rnd .rd{font-size:14px;font-weight:600;color:#cfd8e5}
+.rnd .rn{font-size:12px;color:#6b7583}
+.rnd .rp{margin-left:auto;font-size:14.5px;font-weight:650}
+.rnd table{border-radius:0 0 12px 12px}
 @media(max-width:820px){td,th{padding:8px 7px;font-size:11.5px}}
 </style>
 </head>
@@ -81,92 +91,62 @@ function renderCards() {
   ).join('');
 }
 
-function renderBuy() {
-  const days = D.buy_days;
-  let h = `<h2>每日尾盘买入<span>按下单时间，每条一只 ETF</span></h2>`;
-  for (const d of Object.keys(days).sort()) {
-    const rows = days[d];
-    const amt = rows.reduce((s, r) => s + r.amount, 0);
-    h += `<div class="day"><span class="d">${d}</span>
-      <span class="t">尾盘 15:00 · ${rows.length} 只</span>
-      <span class="p fl">买入 ${nf(amt)} 元</span></div>`;
-    h += `<table><thead><tr>
-      <th>代码</th><th>名称</th><th>成交数量</th><th>成交价</th><th>金额</th>
-      </tr></thead><tbody>`;
-    for (const r of rows) {
-      h += `<tr><td class="code">${r.code}</td><td>${r.name}</td>
-        <td>${nf(r.qty, 0)}</td><td>${nf(r.price, 3)}</td><td>${nf(r.amount)}</td></tr>`;
+function renderRounds() {
+  // 一轮一张卡：买入日 → 卖出日，下面直接把这一轮每只 ETF 的
+  // 买价、卖价、盈亏列在同一张表里，不用上下翻着看。
+  const rs = [...D.rounds].sort((a, b) => b.buy_date.localeCompare(a.buy_date));
+  let h = `<h2>每轮交易<span>最新一轮在最上面，一轮一张表，买入卖出对照看</span></h2>`;
+  for (const r of rs) {
+    h += `<div class="rnd">
+      <div class="rh">
+        <span class="ri">${r.id}</span>
+        <span class="rd">${r.buy_date} 尾盘买 → ${r.sell_date} 早盘卖</span>
+        <span class="rn">${r.n} 只</span>
+        <span class="rp ${cls(r.pnl)}">${sg(r.pnl)} 元　${sg(r.pct, 3)}%</span>
+      </div>
+      <table><thead><tr>
+        <th>代码</th><th>名称</th><th>数量</th><th>买入价</th><th>卖出价</th>
+        <th>买入金额</th><th>卖出金额</th><th>盈亏</th><th>收益率</th>
+        </tr></thead><tbody>`;
+    const trs = [...r.trades].sort((a, b) => ORDER(a.code) - ORDER(b.code));
+    for (const t of trs) {
+      h += `<tr><td class="code">${t.code}</td><td>${t.name}</td>
+        <td>${nf(t.qty, 0)}</td>
+        <td>${nf(t.buy, 3)}</td><td>${nf(t.sell, 3)}</td>
+        <td>${nf(t.cost)}</td><td>${nf(t.recv)}</td>
+        <td class="${cls(t.pnl)}">${sg(t.pnl)}</td>
+        <td class="${cls(t.pct)}">${sg(t.pct, 3)}%</td></tr>`;
     }
-    h += `<tr class="sum"><td>合计</td><td>${rows.length} 只</td>
-      <td></td><td></td><td>${nf(amt)}</td></tr></tbody></table>`;
+    h += `<tr class="sum"><td>合计</td><td>${r.n} 只</td><td></td><td></td><td></td>
+      <td>${nf(r.cost)}</td><td>${nf(r.recv)}</td>
+      <td class="${cls(r.pnl)}">${sg(r.pnl)}</td>
+      <td class="${cls(r.pct)}">${sg(r.pct, 3)}%</td></tr></tbody></table></div>`;
   }
-  return h;
-}
-
-function renderSell() {
-  const days = D.sell_days;
-  let h = `<h2>每日早盘卖出<span>次日 09:25 集合竞价 / 09:30 后，每条一只 ETF</span></h2>`;
-  for (const d of Object.keys(days).sort()) {
-    const rows = days[d];
-    const amt = rows.reduce((s, r) => s + r.amount, 0);
-    h += `<div class="day"><span class="d">${d}</span>
-      <span class="t">早盘 · ${rows.length} 只</span>
-      <span class="p fl">卖出 ${nf(amt)} 元</span></div>`;
-    h += `<table><thead><tr>
-      <th>代码</th><th>名称</th><th>成交数量</th><th>成交价</th><th>金额</th>
-      </tr></thead><tbody>`;
-    for (const r of rows) {
-      h += `<tr><td class="code">${r.code}</td><td>${r.name}</td>
-        <td>${nf(r.qty, 0)}</td><td>${nf(r.price, 3)}</td><td>${nf(r.amount)}</td></tr>`;
-    }
-    h += `<tr class="sum"><td>合计</td><td>${rows.length} 只</td>
-      <td></td><td></td><td>${nf(amt)}</td></tr></tbody></table>`;
+  const p = D.pending;
+  if (p && p.n > 0) {
+    h += `<div class="rnd"><div class="rh">
+      <span class="ri">待卖</span>
+      <span class="rd">${p.buy_date} 尾盘买入，等下一个交易日早盘卖出</span>
+      <span class="rn">${p.n} 只</span></div></div>`;
   }
   return h;
 }
 
 function renderPer() {
-  let h = `<h2>每只 ETF 累计<span>按买入价→卖出价配对</span></h2>`;
+  const ps = [...D.per].sort((a, b) => b.pnl - a.pnl);
+  let h = `<h2>每只 ETF 累计<span>三轮跑下来，按盈亏从高到低</span></h2>`;
   h += `<table><thead><tr>
-    <th>代码</th><th>名称</th><th>轮次</th><th>总投入</th><th>总回款</th>
+    <th>代码</th><th>名称</th><th>轮次</th><th>总数量</th><th>总投入</th><th>总回款</th>
     <th>累计盈亏</th><th>收益率</th></tr></thead><tbody>`;
-  for (const p of D.per) {
+  for (const p of ps) {
     h += `<tr><td class="code">${p.code}</td><td>${p.name}</td>
-      <td>${p.rounds}</td><td>${nf(p.cost)}</td><td>${nf(p.recv)}</td>
+      <td>${p.rounds}</td><td>${nf(p.qty, 0)}</td><td>${nf(p.cost)}</td><td>${nf(p.recv)}</td>
       <td class="${cls(p.pnl)}">${sg(p.pnl)}</td>
       <td class="${cls(p.pct)}">${sg(p.pct, 3)}%</td></tr>`;
   }
   const t = D.total;
-  const miss = 10 - D.per.length;
-  if (miss > 0) {
-    const have = new Set(D.per.map(p => p.code));
-    const names = D.basket || [];
-    h += `<tr class="miss"><td>其余 ${miss} 只</td><td>期内未配成完整一轮</td>
-      <td>0</td><td>0.00</td><td>0.00</td><td class="fl">0.00</td><td class="fl">—</td></tr>`;
-  }
   h += `<tr class="sum"><td>总体</td><td>${D.per.length} 只 ETF</td><td>${t.n_trades} 笔</td>
-    <td>${nf(t.cost)}</td><td>${nf(t.recv)}</td>
-    <td class="${cls(t.pnl)}">${sg(t.pnl)}</td>
-    <td class="${cls(t.pct)}">${sg(t.pct, 3)}%</td></tr></tbody></table>`;
-  return h;
-}
-
-function renderTotal() {
-  const t = D.total;
-  let h = `<h2>总体<span>${D.rounds.map(r =>
-    `${r.buy_date.slice(5)}→${r.sell_date.slice(5)}`).join('　·　')}</span></h2>`;
-  h += `<table><thead><tr>
-    <th>轮次</th><th>买入→卖出</th><th>只数</th><th>投入</th><th>回款</th>
-    <th>盈亏</th><th>收益率</th></tr></thead><tbody>`;
-  for (const r of D.rounds) {
-    h += `<tr><td class="code">${r.id}</td>
-      <td>${r.buy_date.slice(5)} → ${r.sell_date.slice(5)}</td>
-      <td>${r.n}</td><td>${nf(r.cost)}</td><td>${nf(r.recv)}</td>
-      <td class="${cls(r.pnl)}">${sg(r.pnl)}</td>
-      <td class="${cls(r.pct)}">${sg(r.pct, 3)}%</td></tr>`;
-  }
-  h += `<tr class="sum"><td>合计</td><td>${t.n_rounds} 轮</td><td>${t.n_trades}</td>
-    <td>${nf(t.cost)}</td><td>${nf(t.recv)}</td>
+    <td></td><td>${nf(t.cost)}</td><td>${nf(t.recv)}</td>
     <td class="${cls(t.pnl)}">${sg(t.pnl)}</td>
     <td class="${cls(t.pct)}">${sg(t.pct, 3)}%</td></tr></tbody></table>`;
   return h;
@@ -175,10 +155,12 @@ function renderTotal() {
 async function boot() {
   const r = await fetch('data.json?t=' + Date.now());
   D = await r.json();
+  const idx = {};
+  (D.meta.basket || []).forEach((b, i) => idx[b.code] = i);
+  window.ORDER = c => idx[c] ?? 99;
   $('#upd').textContent = (D.meta.updated || '').replace('T', ' ').slice(0, 16) || '—';
   renderCards();
-  $('#body').innerHTML =
-    renderBuy() + renderSell() + renderPer() + renderTotal();
+  $('#body').innerHTML = renderRounds() + renderPer();
 }
 boot();
 </script>
