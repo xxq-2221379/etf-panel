@@ -11,6 +11,7 @@ import ctypes.wintypes as wt
 import os
 import struct
 import sys
+import time
 import zlib
 
 u = ctypes.windll.user32
@@ -21,12 +22,13 @@ TITLE_KEY = "网上股票交易系统"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def find_hwnd():
-    """按标题找委托端主窗口，取面积最大的那个；找不到返回 0。"""
+def _collect(include_hidden=False):
+    """枚举标题含 TITLE_KEY 的窗口：[(hwnd, area, visible)]。"""
     found = []
 
     def cb(h, _l):
-        if not u.IsWindowVisible(h):
+        vis = bool(u.IsWindowVisible(h))
+        if include_hidden is False and not vis:
             return True
         n = u.GetWindowTextLengthW(h)
         if n == 0:
@@ -37,22 +39,46 @@ def find_hwnd():
             r = wt.RECT()
             u.GetWindowRect(h, ctypes.byref(r))
             w, hh = r.right - r.left, r.bottom - r.top
-            if w > 800 and hh > 500:
-                found.append((h, w * hh))
+            if w > 800 > 0 and hh > 500:
+                found.append((h, w * hh, vis))
         return True
 
     CB = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
     u.EnumWindows(CB(cb), 0)
     found.sort(key=lambda x: -x[1])
+    return found
+
+
+def find_hwnd():
+    """按标题找委托端主窗口，取面积最大的那个；找不到返回 0。"""
+    found = _collect(include_hidden=False)
     return found[0][0] if found else 0
 
 
-def resolve_hwnd():
+def resolve_hwnd(wait=40.0):
+    """找窗口，找不到就尝试把隐藏/最小化的窗口捞出来，最多等 wait 秒。
+
+    计划任务在非交互上下文里跑时，委托端有可能还停在登录窗、或者窗口
+    没被创建，直接 exit 3 会让整轮更新白费。这里改成「等一等 + 主动
+    ShowWindow」，比立刻放弃靠谱。
+    """
     global HWND
-    h = find_hwnd()
-    if h:
-        HWND = h
-    return HWND
+    deadline = time.time() + max(0.0, wait)
+    while True:
+        h = find_hwnd()
+        if h:
+            HWND = h
+            return HWND
+        # 可见窗口里没有，就去隐藏窗口堆里捞，捞到就显示出来
+        for hh, _a, _v in _collect(include_hidden=True):
+            try:
+                u.ShowWindow(hh, 9)      # SW_RESTORE
+                u.SetWindowPos(hh, 0, 0, 0, 0, 0, 0x0043)  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE
+            except Exception:
+                pass
+        if time.time() >= deadline:
+            return 0
+        time.sleep(2.0)
 
 # 系统缩放 175%：不声明 DPI 感知时 GetWindowRect 给逻辑坐标，而 PrintWindow
 # 出的位图是物理像素，两者混用会错位。统一声明为物理像素。
@@ -163,9 +189,25 @@ def main():
         elif a == "--out":
             out = args[i + 1]
 
-    hwnd = resolve_hwnd()
+    hwnd = resolve_hwnd(wait=float(os.environ.get("SHOT_WAIT", "20")))
     if not hwnd:
         print("! 找不到「网上股票交易系统」窗口，委托端是不是关了？")
+        # 诊断：把所有能看到的顶层窗口标题打出来，方便事后定位
+        seen = []
+
+        def _dbg(h, _l):
+            n = u.GetWindowTextLengthW(h)
+            if n:
+                b = ctypes.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(h, b, n + 1)
+                t = b.value
+                if t and any(k in t for k in ("交易", "同花顺", "登录", "委托")):
+                    seen.append("%s(vis=%d)" % (t, 1 if u.IsWindowVisible(h) else 0))
+            return True
+
+        CBd = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+        u.EnumWindows(CBd(_dbg), 0)
+        print("  诊断: 相关窗口 = %r" % (seen,))
         return 3
     w, h, bgra = grab(hwnd)
     if box:

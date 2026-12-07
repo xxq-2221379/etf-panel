@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -114,13 +115,28 @@ def _read_wide(layout, page_date=None):
 
 
 def _capture():
-    """当前窗口整屏截图（scale=1，与整窗坐标一致）。"""
+    """当前窗口整屏截图（scale=1，与整窗坐标一致）。
+
+    抓图偶尔会失败（委托端正在重启、窗口被隐藏、计划任务抢不到窗口）。
+    失败时把 shot.py 自己的输出一并抛出来，否则日志里只剩一句
+    "exit status 3"，看不出到底缺了什么。
+    """
     import subprocess
     p = os.path.join(HERE, "_page_cap.png")
-    subprocess.run([sys.executable, os.path.join(HERE, "shot.py"),
-                    "--scale", "1", "--out", p],
-                   check=True, capture_output=True, timeout=120)
-    return p
+    last = None
+    for attempt in range(3):
+        try:
+            subprocess.run([sys.executable, os.path.join(HERE, "shot.py"),
+                            "--scale", "1", "--out", p],
+                           check=True, capture_output=True, timeout=120)
+            return p
+        except subprocess.CalledProcessError as e:
+            out = (e.stdout or b"").decode("utf-8", "replace").strip()
+            err = (e.stderr or b"").decode("utf-8", "replace").strip()
+            last = "抓图失败(第%d次) rc=%s out=%r err=%r" % (attempt + 1, e.returncode, out, err)
+            print("! " + last, file=sys.stderr)
+            time.sleep(3)
+    raise RuntimeError(last or "抓图失败")
 
 
 def read_all():
