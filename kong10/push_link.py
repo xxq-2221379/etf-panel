@@ -43,8 +43,12 @@ def send(text):
         return r.status, r.read().decode("utf-8", "replace")[:200]
 
 
-def build_text():
-    """从 data.json 拼一句人话；读不到就只发链接。"""
+def build_text(failed=False):
+    """从 data.json 拼一句人话；读不到就只发链接。
+
+    抓图/成交读取失败时也要推一条 —— 老大要的是「每天两次都有声音」，
+    不能让他以为推送又挂了。
+    """
     try:
         with open(DATA, encoding="utf-8") as f:
             d = json.load(f)
@@ -54,6 +58,13 @@ def build_text():
     t = d.get("total") or {}
     p = d.get("pending") or {}
     now = datetime.datetime.now().strftime("%m-%d %H:%M")
+
+    if failed:
+        lines = [f"【空仓10 看板】{now} 本轮没取到成交",
+                 "看板仍是上一次的数据，晚点我再补",
+                 "",
+                 LINK]
+        return "\n".join(lines)
 
     lines = [f"【空仓10 看板更新】{now}"]
     if t:
@@ -69,7 +80,8 @@ def build_text():
 
 def main():
     dry = "--dry" in sys.argv
-    text = build_text()
+    failed = "--failed" in sys.argv
+    text = build_text(failed=failed)
     if dry:
         print(text)
         print("--- DRY, 未发送 ---")

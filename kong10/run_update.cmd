@@ -14,11 +14,12 @@ echo "collect exit=%RC%" >> update.log
 
 REM Push the panel link to QQ every run (twice a day: 10:00 / 16:00).
 REM Standard library only - this interpreter has no requests installed.
+REM On collect failure still push, but say the data is stale.
 if "%RC%"=="0" (
     "C:\Users\22213\AppData\Roaming\uv\python\cpython-3.12.14-windows-x86_64-none\python.exe" push_link.py >> update.log 2>&1
-    echo "push_link exit=%errorlevel%" >> update.log
 ) else (
-    echo "push_link skipped (collect failed)" >> update.log
+    "C:\Users\22213\AppData\Roaming\uv\python\cpython-3.12.14-windows-x86_64-none\python.exe" push_link.py --failed >> update.log 2>&1
 )
+echo "push_link exit=%errorlevel%" >> update.log
 
 exit /b %RC%
