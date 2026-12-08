@@ -18,6 +18,7 @@ u = ctypes.windll.user32
 gdi = ctypes.windll.gdi32
 
 HWND = 0            # 现场解析：同花顺重启后句柄会变（68372 → 265256）
+RESTORE_MINIMIZED = [False]   # 抓图前窗口是不是最小化的；是就抓完再最小化回去
 TITLE_KEY = "网上股票交易系统"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -87,11 +88,21 @@ def resolve_hwnd(wait=40.0):
         h = find_hwnd()
         if h:
             if u.IsIconic(h):
+                # 记下来，抓完图要把它最小化回去，别把窗口留在用户屏幕上
+                RESTORE_MINIMIZED[0] = True
                 u.ShowWindow(h, 9)          # SW_RESTORE
-                time.sleep(0.8)
-            r = wt.RECT()
-            u.GetWindowRect(h, ctypes.byref(r))
-            if r.right - r.left > 800 and r.bottom - r.top > 500:
+            # 还原后窗口有动画，GetWindowRect 可能还有几百毫秒给回 -32000 的假坐标，
+            # 固定 sleep 不够稳（2026-12-08 就栽在这：还原后 0.9s 仍读到假尺寸，
+            # 于是判定「没有可用窗口」直接 exit 3）。改成轮询等它变成真尺寸。
+            ok = False
+            for _ in range(30):             # 最多等 3 秒
+                r = wt.RECT()
+                u.GetWindowRect(h, ctypes.byref(r))
+                if r.right - r.left > 800 and r.bottom - r.top > 500:
+                    ok = True
+                    break
+                time.sleep(0.1)
+            if ok:
                 HWND = h
                 return HWND
         # 可见窗口里没有，就去隐藏窗口堆里捞，捞到就显示出来
@@ -240,6 +251,14 @@ def main():
     w, h, bgra = scale_up(w, h, bgra, k)
     sz = write_png(w, h, bgra, out)
     print(f"{w}x{h}  scale={k}  png={sz}B  -> {out}")
+    # 默认不在这里最小化回去：collect.py 一轮要抓好几次图、还要点左侧菜单切页，
+    # 中途把窗口最小化会让后面的 NAV.nav() 直接找不到窗口（2026-12-08 实测）。
+    # 由 collect.py 在整轮开头还原、结尾最小化。需要独立使用时设 SHOT_REMIN=1。
+    if RESTORE_MINIMIZED[0] and os.environ.get("SHOT_REMIN") == "1":
+        try:
+            u.ShowWindow(hwnd, 6)       # SW_MINIMIZE
+        except Exception:
+            pass
     return 0
 
 

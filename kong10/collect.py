@@ -344,10 +344,70 @@ def load_prev():
         return None
 
 
+# ---------------- 窗口状态 ----------------
+def _trader_hwnd():
+    """按标题找委托端主窗口（同花顺重启后句柄会变，不能写死）。"""
+    import ctypes
+    import ctypes.wintypes as wt
+    u = ctypes.windll.user32
+    hit = [0]
+
+    def cb(h, _l):
+        n = u.GetWindowTextLengthW(h)
+        if n == 0:
+            return True
+        b = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(h, b, n + 1)
+        if "网上股票交易系统" in b.value:
+            hit[0] = h
+        return True
+
+    CB = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    u.EnumWindows(CB(cb), 0)
+    return hit[0]
+
+
+def pop_trader():
+    """把最小化的委托端还原出来（NAV.nav 要点菜单，最小化时点不到）。
+
+    返回 True 表示「本来是最小化的，结束后请帮我最小化回去」。
+    """
+    import ctypes
+    u = ctypes.windll.user32
+    h = _trader_hwnd()
+    if not h:
+        return False
+    if not u.IsIconic(h):
+        return False
+    u.ShowWindow(h, 9)                 # SW_RESTORE
+    for _ in range(30):                # 等窗口真的展开
+        import ctypes.wintypes as wt
+        r = wt.RECT()
+        u.GetWindowRect(h, ctypes.byref(r))
+        if r.right - r.left > 800 and r.bottom - r.top > 500:
+            return True
+        time.sleep(0.1)
+    return True
+
+
+def re_min_trader():
+    """整轮跑完把委托端最小化回任务栏，别把窗口一直摊在用户屏幕上。"""
+    import ctypes
+    u = ctypes.windll.user32
+    h = _trader_hwnd()
+    if h:
+        u.ShowWindow(h, 6)             # SW_MINIMIZE
+
+
 def main():
     push = "--push" in sys.argv
     prev = load_prev()
-    recs = read_all()
+    was_min = pop_trader()
+    try:
+        recs = read_all()
+    finally:
+        if was_min:
+            re_min_trader()
     if not recs:
         print("! 没读到篮子成交，data.json 不动")
         return 2
