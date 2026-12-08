@@ -22,6 +22,27 @@ TITLE_KEY = "网上股票交易系统"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+class WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [("length", wt.UINT), ("flags", wt.UINT), ("showCmd", wt.UINT),
+                ("ptMinPosition", wt.POINT), ("ptMaxPosition", wt.POINT),
+                ("rcNormalPosition", wt.RECT)]
+
+
+def _normal_size(h):
+    """窗口的「正常尺寸」（还原后的大小）。
+
+    窗口最小化时 GetWindowRect 返回 (-32000,-32000) 和 276x45 这种假尺寸，
+    用它做面积过滤会把最小化的委托端整个漏掉——这是 2026-12-08 看板连续
+    抓图失败的真正原因（老大的交易端最小化到任务栏了）。
+    """
+    wp = WINDOWPLACEMENT()
+    wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+    if not u.GetWindowPlacement(h, ctypes.byref(wp)):
+        return 0, 0
+    r = wp.rcNormalPosition
+    return r.right - r.left, r.bottom - r.top
+
+
 def _collect(include_hidden=False):
     """枚举标题含 TITLE_KEY 的窗口：[(hwnd, area, visible)]。"""
     found = []
@@ -36,10 +57,8 @@ def _collect(include_hidden=False):
         b = ctypes.create_unicode_buffer(n + 1)
         u.GetWindowTextW(h, b, n + 1)
         if TITLE_KEY in b.value:
-            r = wt.RECT()
-            u.GetWindowRect(h, ctypes.byref(r))
-            w, hh = r.right - r.left, r.bottom - r.top
-            if w > 800 > 0 and hh > 500:
+            w, hh = _normal_size(h)
+            if w > 800 and hh > 500:
                 found.append((h, w * hh, vis))
         return True
 
@@ -67,8 +86,14 @@ def resolve_hwnd(wait=40.0):
     while True:
         h = find_hwnd()
         if h:
-            HWND = h
-            return HWND
+            if u.IsIconic(h):
+                u.ShowWindow(h, 9)          # SW_RESTORE
+                time.sleep(0.8)
+            r = wt.RECT()
+            u.GetWindowRect(h, ctypes.byref(r))
+            if r.right - r.left > 800 and r.bottom - r.top > 500:
+                HWND = h
+                return HWND
         # 可见窗口里没有，就去隐藏窗口堆里捞，捞到就显示出来
         for hh, _a, _v in _collect(include_hidden=True):
             try:
