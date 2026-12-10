@@ -57,6 +57,16 @@ tr.miss td{color:#6b7583}
 .rnd table{border-radius:0 0 12px 12px}
 .rnd.pending .rh{border-color:#3a4a63;background:#1b2434}
 .rnd.pending .ri{background:var(--gold);color:#0d1117}
+.rnd.bad .rh{border-color:#5a3a3a;background:#241a1a}
+.rnd.bad .ri{background:var(--red);color:#fff}
+.rnd.bad .rp{color:#e08b8b}
+td.gap{color:#e8b339}
+.badge{font-size:11px;border-radius:5px;padding:1px 6px;font-weight:600}
+.badge.ok{background:#15361f;color:#5cc98a}
+.badge.zero{background:#3a2f14;color:#e8b339}
+.badge.stuck{background:#3a1f1f;color:#f08b87}
+.badge.orphan{background:#3a2f14;color:#e8b339}
+.tag{font-size:11px;color:#6b7583;margin-left:6px}
 @media(max-width:820px){td,th{padding:8px 7px;font-size:11.5px}}
 </style>
 </head>
@@ -149,6 +159,130 @@ function renderRounds() {
   return head + h;
 }
 
+function dayList() {
+  // 把有买入、有卖出、以及零成交的交易日并到一起按日期排
+  const s = new Set([
+    ...Object.keys(D.buy_days || {}),
+    ...Object.keys(D.sell_days || {}),
+    ...(D.gap_days || []),
+  ]);
+  return [...s].sort();
+}
+
+function orphansOf(day) {
+  return (D.orphan_sells || []).filter(o => o.sell_date === day);
+}
+function stuckOf(day) {
+  return (D.stuck || []).filter(s => s.next_trade_day === day || s.buy_date === day);
+}
+
+function renderDays() {
+  // 一天一天过：每个交易日这天尾盘买了什么、次日早盘卖了多少，状态直接标出来
+  const ds = dayList().slice().reverse();
+  let h = `<h2>逐日审计<span>一天一天对：买入日买了多少、卖出日卖了多少、哪里断了</span></h2>`;
+  h += `<table><thead><tr>
+    <th>交易日</th><th>尾盘买入</th><th>买入金额</th><th>早盘卖出</th><th>卖出金额</th>
+    <th style="text-align:left">状态</th></tr></thead><tbody>`;
+  for (const day of ds) {
+    const b = (D.buy_days || {})[day] || [];
+    const s = (D.sell_days || {})[day] || [];
+    const bAmt = b.reduce((x, r) => x + r.amount, 0);
+    const sAmt = s.reduce((x, r) => x + r.amount, 0);
+    const isGap = (D.gap_days || []).includes(day);
+    let badge = '', note = '';
+    if (isGap) {
+      badge = `<span class="badge zero">零成交</span>`;
+      note = `这天的守护没跑成：一笔买入、一笔卖出都没有`;
+    } else {
+      const sk = stuckOf(day), or = orphansOf(day);
+      if (or.length) {
+        badge = `<span class="badge orphan">孤儿卖出</span>`;
+        note = `卖掉了 ${or[0].n} 只旧仓，没有对应的当日买入批次`;
+      } else if (sk.length) {
+        badge = `<span class="badge stuck">买入没卖成</span>`;
+        note = `${sk[0].buy_date} 买的 ${sk[0].codes.length} 只在这天没卖出`;
+      } else {
+        badge = `<span class="badge ok">正常</span>`;
+      }
+    }
+    h += `<tr><td class="code ${isGap ? 'gap' : ''}">${day}</td>
+      <td>${b.length ? b.length + ' 只' : '—'}</td>
+      <td>${bAmt ? nf(bAmt) : '—'}</td>
+      <td>${s.length ? s.length + ' 只' : '—'}</td>
+      <td>${sAmt ? nf(sAmt) : '—'}</td>
+      <td style="text-align:left">${badge}<span class="tag">${note}</span></td></tr>`;
+  }
+  h += `</tbody></table>`;
+  return h;
+}
+
+function renderIssues() {
+  // 对不上的东西单独摊开，不许静默丢掉
+  const sk = D.stuck || [], or = (D.orphan_sells || []).slice().sort(
+    (a, b) => b.sell_date.localeCompare(a.sell_date));
+  if (!sk.length && !or.length) return '';
+  let h = `<h2>没对上的成交<span>这些不进轮次盈亏，但必须看得见</span></h2>`;
+
+  for (const s of sk) {
+    const rows = (D.buy_days || {})[s.buy_date] || [];
+    const keep = rows.filter(r => s.codes.includes(r.code));
+    const amt = keep.reduce((x, r) => x + r.amount, 0);
+    h += `<div class="rnd bad">
+      <div class="rh"><span class="ri">卡住</span>
+        <span class="rd">${s.buy_date} 尾盘买 → ${s.next_trade_day} 早盘卖</span>
+        <span class="rn">${keep.length} 只 · 没卖出去</span>
+        <span class="rp">占用 ${nf(amt)} 元</span></div>
+      <table><thead><tr><th>代码</th><th>名称</th><th>数量</th><th>买入价</th>
+        <th>买入金额</th><th style="text-align:left">说明</th></tr></thead><tbody>`;
+    for (const r of keep) {
+      h += `<tr><td class="code">${r.code}</td><td>${r.name}</td>
+        <td>${nf(r.qty, 0)}</td><td>${nf(r.price, 3)}</td><td>${nf(r.amount)}</td>
+        <td style="text-align:left;color:#8c939f">${s.reason}</td></tr>`;
+    }
+    h += `<tr class="sum"><td>合计</td><td>${keep.length} 只</td><td></td><td></td>
+      <td>${nf(amt)}</td><td style="text-align:left"></td></tr></tbody></table></div>`;
+  }
+
+  for (const o of or) {
+    const cmp = o.compare || [];
+    const miss = o.buy_but_not_sold || [];
+    const oldPos = cmp.filter(c => c.buy_qty == null);
+    h += `<div class="rnd bad">
+      <div class="rh"><span class="ri">孤儿</span>
+        <span class="rd">${o.sell_date} 早盘卖出</span>
+        <span class="rn">${o.n} 只 · 回款 ${nf(o.amount)} 元</span>
+        <span class="rp">其中 ${oldPos.length} 只不是 ${o.compare_buy_date || '前一批'} 买的</span></div>
+      <table><thead><tr><th>代码</th><th>名称</th><th>那天买</th><th>这天卖</th>
+        <th>差</th><th>卖出价</th><th>卖出金额</th><th style="text-align:left">说明</th>
+        </tr></thead><tbody>`;
+    for (const c of cmp.slice().sort((a, b) => ORDER(a.code) - ORDER(b.code))) {
+      const noBuy = c.buy_qty == null;
+      let dif = '—', note = '';
+      if (noBuy) {
+        note = `${o.compare_buy_date || '那天'} 没买这只 → 纯旧仓`;
+      } else {
+        const dv = c.sell_qty - c.buy_qty;
+        dif = dv === 0 ? '0' : (dv > 0 ? '+' : '') + nf(dv, 0);
+        note = dv === 0 ? '数量对得上' : (dv > 0 ? `多卖 ${nf(dv, 0)} 份（旧仓）` : `少卖 ${nf(-dv, 0)} 份（还留着）`);
+      }
+      h += `<tr><td class="code">${c.code}</td><td>${c.name}</td>
+        <td>${noBuy ? '—' : nf(c.buy_qty, 0)}</td><td>${nf(c.sell_qty, 0)}</td>
+        <td>${dif}</td><td>${nf(c.sell_price, 3)}</td><td>${nf(c.sell_qty * c.sell_price)}</td>
+        <td style="text-align:left;color:#8c939f">${note}</td></tr>`;
+    }
+    for (const m of miss) {
+      h += `<tr class="miss"><td class="code">${m.code}</td><td>${m.name}</td>
+        <td>${nf(m.buy_qty, 0)}</td><td>0</td><td>${nf(-m.buy_qty, 0)}</td>
+        <td>—</td><td>—</td>
+        <td style="text-align:left">买了但 ${o.sell_date} 没卖</td></tr>`;
+    }
+    h += `<tr class="sum"><td>合计</td><td>${o.n} 只（旧仓 ${oldPos.length} 只）</td>
+      <td></td><td></td><td></td><td></td><td>${nf(o.amount)}</td>
+      <td style="text-align:left"></td></tr></tbody></table></div>`;
+  }
+  return h;
+}
+
 function renderPer() {
   const ps = [...D.per].sort((a, b) => b.pnl - a.pnl);
   let h = `<h2>每只 ETF 累计<span>三轮跑下来，按盈亏从高到低</span></h2>`;
@@ -177,7 +311,7 @@ async function boot() {
   window.ORDER = c => idx[c] ?? 99;
   $('#upd').textContent = (D.meta.updated || '').replace('T', ' ').slice(0, 16) || '—';
   renderCards();
-  $('#body').innerHTML = renderRounds() + renderPer();
+  $('#body').innerHTML = renderDays() + renderRounds() + renderIssues() + renderPer();
 }
 boot();
 </script>

@@ -8,3 +8,13 @@ _*.png
 _*.png.txt
 _*.txt
 *.png
+
+# 现场排查用的临时脚本（_probe*.py / _diag*.py / _dump*.py 等）
+# 这些都是一次性取证工具，每次排查都会新增几十个，不该进仓库。
+_*.py
+_*.js
+
+# 改动前的备份
+*.bak
+*.bak.*
+data.json.bak*

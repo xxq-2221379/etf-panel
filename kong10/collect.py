@@ -44,8 +44,7 @@ ORDER = {c: i for i, (c, _) in enumerate(BASKET)}
 NAME = dict(BASKET)
 CODES = set(ORDER)
 
-# 「近一月」按钮在窗口坐标里的位置（顶部筛选条，y≈152）
-NEAR_MONTH_XY = (975, 152)
+# 筛选按钮坐标见 _find_filter_xy()：一律现场 OCR，不写死（窗口会变尺寸）。
 
 
 def _ok(v):
@@ -53,17 +52,63 @@ def _ok(v):
 
 
 # ---------------- 取数 ----------------
-def _switch_filter():
-    """把「历史成交」页筛选切到「近一月」。
+# 「近一月」按钮位置不再写死。窗口尺寸/位置每轮都可能变（重启后默认小窗、
+# 最大化、远程桌面缩屏），写死的坐标会点到别处 —— 2026-12-10 就是因此
+# 一直停在默认筛选上，误判「12-09 零成交」。改成 OCR 现场找字再点。
+FILTER_LABELS = ("近三月", "近一月")      # 优先要更宽的区间
 
-    默认是「近一周」，只显示最近 5 个自然日，跨周末或隔一天就会漏掉
-    昨天的成交 —— 这是上一版把 12-01 买入配到 12-03 卖出的根因。
+
+def _ocr_row(words, y, tol=16):
+    return sorted([w for w in words if abs(w[1] - y) <= tol], key=lambda w: w[0])
+
+
+def _find_filter_xy():
+    """OCR 找筛选条上的「近三月」/「近一月」，返回屏幕坐标 (x, y) 或 None。
+
+    筛选条那一行里有「当日 / 近一周 / 近一月 / 近三月 / 近一年 / 自定义」，
+    它们的 y 基本一致，所以先用「当日」定位行，再在同一行里按字距拼标签。
     """
+    words = TBL.ocr_words(_capture())
+    anchor = next((w for w in words if w[3] == "当日"), None)
+    y = anchor[1] if anchor else None
+    if y is None:
+        near = [w for w in words if w[3] == "近"]
+        if not near:
+            return None
+        y = near[0][1]
+    row = _ocr_row(words, y)
+    texts = [w[3] for w in row]
+    for label in FILTER_LABELS:
+        chars = list(label)
+        for i in range(len(texts) - len(chars) + 1):
+            if texts[i:i + len(chars)] == chars:
+                xs = [row[i + k][0] for k in range(len(chars))]
+                ys = [row[i + k][1] for k in range(len(chars))]
+                # 点最后一个字的右半格，确保落在按钮体内
+                return xs[-1] + 12, int(sum(ys) / len(ys)) + 9
+    return None
+
+
+def _switch_filter():
+    """把「历史成交」页筛选切到更宽的区间（近三月，找不到就退近一月）。
+
+    默认筛选只显示最近几天，跨周末就会漏掉前一天的成交 —— 这是上一版把
+    12-01 买入配到 12-03 卖出的根因之一。坐标一律现场 OCR，不写死。
+    """
+    import ctypes
+    u = ctypes.windll.user32
     try:
         NAV.foreground()
-        NAV.click_screen(NAV.HWND, *NEAR_MONTH_XY)
-        import time
-        time.sleep(1.2)
+        xy = _find_filter_xy()
+        if not xy:
+            print("! 没找到「近三月/近一月」按钮，沿用当前筛选", file=sys.stderr)
+            return False
+        u.SetCursorPos(int(xy[0]), int(xy[1]))
+        time.sleep(0.15)
+        u.mouse_event(0x0002, 0, 0, 0, 0)
+        time.sleep(0.06)
+        u.mouse_event(0x0004, 0, 0, 0, 0)
+        time.sleep(1.8)
         return True
     except Exception as e:                    # noqa: BLE001
         print(f"! 切换筛选失败：{e}", file=sys.stderr)
@@ -106,12 +151,154 @@ def _read_wide(layout, page_date=None):
          上下两行粘成一行，直接丢行（实测丢过 10 行买入）。改用
          日期/时间列当锚点重建整行。
     """
+    anchor_key, anchor_pat = ("date", r"2026\d{4}") if layout == "history" \
+        else ("time", r"\d{2}[：:]\d{2}")
+    recs = _scan_pages(layout, anchor_key, anchor_pat, page_date)
+    return _dedup(recs)
+
+
+# 表格一屏只放得下 30~40 行，而「近三月」动辄上百行。只读一屏会漏掉
+# 更早的日子 —— 这就是「12-09 零成交 / 12-10 孤儿卖出」两次误判的根因。
+# 所以必须滚到底、逐屏累积。
+SCROLL_MAX = 60          # 最多翻 60 屏，兜底防死循环
+# 实测（2026-12-10）：CVirtualGridCtrl 对滚轮是「按行数平滑滚动」，
+# 每格 120 只挪 1 行左右。滚 2 格连 16 行的可视区都翻不完一屏，
+# 20 屏也就够走十几个日期 → 只能读到最近几天。
+# 改滚 8 格（实测每屏稳定出现 9~10 个新行），20 多屏即可覆盖整个区间。
+SCROLL_PX = -120 * 8
+
+
+def _owned_by(x, y, hwnd):
+    """(x,y) 这个屏幕点是不是落在交易端自己的窗口里。
+
+    ★ 桌面上可能有别的窗口（实测是 Chrome）压在同花顺上面，
+    鼠标滚轮是按「光标下最上层窗口」投递的，压住就滚不动表格。
+    所以落点必须先用 WindowFromPoint 验一下归属。
+    """
+    import ctypes
+    import ctypes.wintypes as wt
+    u = ctypes.windll.user32
+    h = u.WindowFromPoint(wt.POINT(int(x), int(y)))
+    if not h:
+        return False
+    root = u.GetAncestor(h, 2)          # GA_ROOT
+    return root == hwnd
+
+
+def _table_center():
+    """表格是右侧一大块，滚轮要落在它上面才翻得动。
+
+    ★ 两个坑都要防：
+      1) 不能写死 +1600 这种绝对偏移：窗口尺寸会变（重启后是默认小窗、
+         最大化、远程桌面缩屏），写死的坐标会落到窗口外；
+      2) 落点还可能被别的窗口压住（实测是 Chrome），滚轮就打偏了。
+    所以按窗口尺寸取一组比例候选点，逐个验归属，取第一个真的属于
+    交易端的点；全都验不到时退回原比例并告警（比直接瞎滚强）。
+    """
+    import ctypes
+    import ctypes.wintypes as wt
+    u = ctypes.windll.user32
+    h = TBL.resolve_hwnd()
+    r = wt.RECT()
+    u.GetWindowRect(h, ctypes.byref(r))
+    w, ht = r.right - r.left, r.bottom - r.top
+
+    # 按偏好排序：靠右靠中成功率最高，再往左/上退
+    cands = [(0.75, 0.45), (0.72, 0.40), (0.78, 0.55), (0.70, 0.50),
+             (0.62, 0.45), (0.55, 0.45), (0.45, 0.45), (0.35, 0.40),
+             (0.80, 0.30), (0.30, 0.35)]
+    for fx, fy in cands:
+        x = r.left + int(w * fx)
+        y = r.top + int(ht * fy)
+        if _owned_by(x, y, h):
+            return x, y
+    print("! 表格落点全被别的窗口压住，滚轮可能不生效", file=sys.stderr)
+    return r.left + int(w * 0.62), r.top + int(ht * 0.45)
+
+
+def _wheel(delta=SCROLL_PX, times=1):
+    import ctypes
+    u = ctypes.windll.user32
+    cx, cy = _table_center()
+    u.SetCursorPos(cx, cy)
+    time.sleep(0.2)
+    for _ in range(times):
+        u.mouse_event(0x0800, 0, 0, delta, 0)     # MOUSEEVENTF_WHEEL
+        time.sleep(0.15)
+    time.sleep(1.8)                               # THS 表格重绘慢，等够了再截图
+
+
+def _scroll_top():
+    """先滚回顶部，保证每轮都从第一行开始。
+
+    ★ 一次大 delta 回不到顶：实测每格 120 只挪一行，一屏 16 行，
+    而「近三月」有上百行。必须反复滚，直到读到的行不再变化为止。
+    这里不睡长间隔（回顶不需要看表），最后再睡一次等重绘。
+    """
+    import ctypes
+    u = ctypes.windll.user32
+    cx, cy = _table_center()
+    u.SetCursorPos(cx, cy)
+    time.sleep(0.2)
+    for _ in range(40):
+        u.mouse_event(0x0800, 0, 0, 120 * 60, 0)
+        time.sleep(0.08)
+    time.sleep(1.8)
+
+
+def _parse_page(layout, anchor_key, anchor_pat, page_date):
     words = [w for w in TBL.ocr_words(_capture()) if w[0] >= TABLE_X0]
-    if layout == "history":
-        rows = TBL.build_rows_anchored(words, "date", r"2026\d{4}", layout="history")
-    else:
-        rows = TBL.build_rows_anchored(words, "time", r"\d{2}[：:]\d{2}", layout="today")
+    rows = TBL.build_rows_anchored(words, anchor_key, anchor_pat, layout=layout)
     return TBL.parse(rows, {}, page_date)
+
+
+def _sig(r):
+    """一行的身份：日期+时间+代码+方向+数量+价格。"""
+    return (r.get("date"), r.get("time"), r.get("code"), r.get("op"),
+            r.get("qty"), r.get("price"))
+
+
+def _scan_pages(layout, anchor_key, anchor_pat, page_date):
+    """滚到底，把每一屏解析出的记录拼起来。"""
+    _scroll_top()
+    seen, out, empty = set(), [], 0
+    for i in range(SCROLL_MAX):
+        page = _parse_page(layout, anchor_key, anchor_pat, page_date)
+        fresh = 0
+        for r in page:
+            k = _sig(r)
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(r)
+            fresh += 1
+        if fresh == 0:
+            # 可能是这一屏刚好重复 / 表格还没重绘完，再等一会儿重读一次
+            time.sleep(0.8)
+            page = _parse_page(layout, anchor_key, anchor_pat, page_date)
+            for r in page:
+                k = _sig(r)
+                if k in seen:
+                    continue
+                seen.add(k)
+                out.append(r)
+                fresh += 1
+        empty = empty + 1 if fresh == 0 else 0
+        if empty >= 2:                 # 连续两屏真的没新行 → 到底了
+            break
+        _wheel()
+    return out
+
+
+def _dedup(recs):
+    seen, out = set(), []
+    for r in recs:
+        k = _sig(r)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(r)
+    return out
 
 
 def _capture():
@@ -192,8 +379,27 @@ def _merge(by_day):
     return dict(sorted(out.items()))
 
 
-def _next_day(day, days):
-    for d in days:
+def _load_tradedays():
+    p = os.path.join(HERE, "tradedays.json")
+    try:
+        with io.open(p, encoding="utf-8") as f:
+            return sorted(json.load(f)["days"])
+    except Exception:                          # noqa: BLE001
+        return []
+
+
+TRADEDAYS = _load_tradedays()
+
+
+def _next_trade_day(day):
+    """下一个**真实交易日**（不是「下一个有成交的日子」）。
+
+    2026-12-09 是交易日，但那天早盘 5 只全部「取不到价格」卖出失败、
+    尾盘买入 0 笔，整天空档。旧逻辑拿「有成交的日子」当日历，就把
+    12-08 的买入直接配到 12-10 的卖出上，中间一整个失败交易日凭空
+    消失，看起来像跨两天还赚了。必须用交易所日历做基准。
+    """
+    for d in TRADEDAYS:
         if d > day:
             return d
     return None
@@ -239,19 +445,41 @@ def build(recs, prev=None):
     days = sorted(set(buy_days) | set(sell_days))
 
     rounds = []
+    used_sell_dates = set()                   # 被某一轮吃掉的卖出日
+    unmatched = []                            # 卖出里找不到对应买入的（旧仓/隔日残留）
+    stuck = []                                # 买了、但该卖的交易日没卖成
     for bd in sorted(buy_days):
-        sd = _next_day(bd, days)
-        if not sd or sd not in sell_days:
-            continue                          # 还没卖 → pending
+        sd = _next_trade_day(bd)              # ★ 真实交易日历，绝不往后跳着配
+        if not sd:
+            stuck.append({"buy_date": bd, "next_trade_day": None,
+                          "codes": [b["code"] for b in buy_days[bd]],
+                          "reason": "交易日历里没有下一个交易日"})
+            continue
+        if sd not in sell_days:
+            stuck.append({"buy_date": bd, "next_trade_day": sd,
+                          "codes": [b["code"] for b in buy_days[bd]],
+                          "reason": sd + " 这个交易日没有任何卖出成交"})
+            continue
+        used_sell_dates.add(sd)
         smap = {x["code"]: x for x in sell_days[sd]}
         trades = []
+        used = set()
         for b in buy_days[bd]:
             s = smap.get(b["code"])
             if not s:
                 continue
+            used.add(s["code"])
             q = min(b["qty"], s["qty"])
             cost = q * b["price"]
             recv = q * s["price"]
+            if s["qty"] > b["qty"]:
+                unmatched.append({
+                    "buy_date": bd, "sell_date": sd, "code": b["code"],
+                    "name": b["name"], "qty": s["qty"] - b["qty"],
+                    "price": s["price"],
+                    "amount": round((s["qty"] - b["qty"]) * s["price"], 2),
+                    "note": "卖出量超过当日买入量，多出的部分来自旧仓",
+                })
             trades.append({
                 "code": b["code"], "name": b["name"], "qty": q,
                 "buy": b["price"], "sell": s["price"],
@@ -259,6 +487,15 @@ def build(recs, prev=None):
                 "pnl": round(recv - cost, 2),
                 "pct": round((s["price"] / b["price"] - 1) * 100, 3)
                 if b["price"] else 0,
+            })
+        for code, x in smap.items():
+            if code in used:
+                continue
+            unmatched.append({
+                "buy_date": bd, "sell_date": sd, "code": code,
+                "name": x["name"], "qty": x["qty"], "price": x["price"],
+                "amount": x["amount"],
+                "note": bd + " 的买入批次里没有这只（旧仓或前一日未卖出）",
             })
         if not trades:
             continue
@@ -291,6 +528,25 @@ def build(recs, prev=None):
         v["pct"] = round(v["pnl"] / v["cost"] * 100, 3) if v["cost"] else 0
         per_list.append(v)
     per_list.sort(key=lambda x: ORDER.get(x["code"], 99))
+
+    orphan_sells = []
+    for sd in sorted(sell_days):
+        if sd in used_sell_dates:
+            continue
+        rows = sell_days[sd]
+        orphan_sells.append({
+            "sell_date": sd,
+            "n": len(rows),
+            "amount": round(sum(x["amount"] for x in rows), 2),
+            "rows": rows,
+            "note": "这个交易日没有对应的买入批次，卖出的是旧仓/前一日未卖成的仓位；不计入轮次盈亏",
+        })
+
+    first_any = min(days) if days else None
+    last_any = max(days) if days else None
+    gap_days = [d for d in TRADEDAYS
+                if first_any and first_any <= d <= last_any
+                and d not in buy_days and d not in sell_days]
 
     last_buy = max(buy_days) if buy_days else None
     bought = {b["code"] for b in buy_days.get(last_buy, [])} if last_buy else set()
@@ -325,6 +581,10 @@ def build(recs, prev=None):
         "rounds": rounds,
         "buy_days": buy_days,
         "sell_days": sell_days,
+        "unmatched": unmatched,
+        "stuck": stuck,
+        "orphan_sells": orphan_sells,
+        "gap_days": gap_days,
         "per": per_list,
         "total": total,
         "pending": {"buy_date": last_buy, "codes": pending, "n": len(pending)},
@@ -427,6 +687,18 @@ def main():
         print(f"  {r['id']} {r['buy_date']}→{r['sell_date']} {r['n']}只 "
               f"{r['pnl']:+,.2f} ({r['pct']:+.3f}%)")
     print(f"  合计 {t['pnl']:+,.2f} ({t['pct']:+.3f}%)")
+    if d.get("gap_days"):
+        print("  ! 零成交交易日：" + "、".join(d["gap_days"]))
+    if d.get("stuck"):
+        for s in d["stuck"]:
+            print(f"  ! {s['buy_date']} 买入的 {len(s['codes'])} 只在 "
+                  f"{s.get('next_trade_day') or '--'} 没卖成：{s['reason']}")
+    if d.get("unmatched"):
+        tot = sum(u["amount"] for u in d["unmatched"])
+        print(f"  ! 无对应买入的卖出 {len(d['unmatched'])} 笔 共 {tot:,.2f} 元")
+    for o in d.get("orphan_sells") or []:
+        print(f"  ! 孤儿卖出日 {o['sell_date']}：{o['n']} 只 {o['amount']:,.2f} 元"
+              f"（无对应买入批次，不计入轮次）")
 
     if push:
         import gitpush

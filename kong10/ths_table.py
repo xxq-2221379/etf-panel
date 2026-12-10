@@ -99,6 +99,10 @@ LAYOUTS = {
 }
 COLS = LAYOUTS["history"]
 
+# 最后一列（金额）右侧还有「成交编号」「股东代码」两列，OCR 会把它们粘到金额上
+# （实测 2720.00+114002010+300 → '2720000114002010300'）。留 6px 容差后一律丢弃。
+TAIL_DROP = 6
+
 # 代码 → 真实名称（OCR 对中文名常出错，这里强制纠正）
 NAMES = {
     "513560": "香港科技ETF兴银",
@@ -259,10 +263,13 @@ def build_rows(words, scale, ox, oy, layout="history"):
             lines.append({"y": gy, "words": [(gx, t)]})
 
     lines.sort(key=lambda z: z["y"])
+    tail = max(hi for _, _, hi in cols) + TAIL_DROP
     rows = []
     for ln in lines:
         cells = {k: [] for k, _, _ in cols}
         for gx, t in sorted(ln["words"]):
+            if gx >= tail:                        # 金额列右侧的成交编号/股东代码，一律丢掉
+                continue
             best = None
             for k, lo, hi in cols:
                 if lo <= gx < hi:
@@ -301,11 +308,14 @@ def build_rows_anchored(words, anchor_key, pattern, tol=9, layout="history"):
             continue
         merged.append(y)
 
+    tail = max(hi for _, _, hi in cols) + TAIL_DROP
     rows = []
     for ay in merged:
         cells = {k: [] for k, _, _ in cols}
         for x, y, w, t in words:
             if abs(y - ay) > tol:
+                continue
+            if x >= tail:                         # 金额列右侧的成交编号/股东代码，一律丢掉
                 continue
             best = None
             for k, lo, hi in cols:
